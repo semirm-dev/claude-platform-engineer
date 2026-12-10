@@ -27,4 +27,4 @@ Each skill has a working, validated example under `references/rendered/`. Open t
 
 ## Output
 
-Return the change (or a clean diff) and a short note: what you changed, how you verified it, what the next `plan` should show (resources to add, change, and anything replaced or destroyed), and anything you skipped or couldn't check.
+Return the change (or a clean diff) and a short note: what you changed, how you verified it, what the next `plan` should show (resources to add, change, and anything replaced or destroyed), anything you skipped or couldn't check, and a "Needs your decision" list with every open question from the cloud skill that applies to what you touched.

@@ -29,7 +29,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - `access_config.authentication_mode = "API"`: access entries in IAM, not the `aws-auth` ConfigMap. `bootstrap_cluster_creator_admin_permissions = true` makes whoever runs the first apply admin.
 - `endpoint_private_access = true`; public access only with `public_access_cidrs = var.kubectl_cidrs` (never `0.0.0.0/0`), gated by IAM.
 - `deletion_protection = true`. Control plane log group created by Terraform with `retention_in_days` (EKS would keep logs forever).
-- `encryption_config` for Secrets with a customer KMS key. The cluster role's policy allows `kms:Encrypt`, `kms:Decrypt`, `kms:ListGrants`, `kms:DescribeKey` on **that key's ARN**, not `*`.
+- `encryption_config` for Secrets with a customer KMS key. **Open question:** the reference keeps the key in the env root; the P2-aws draft puts it in `shared/`. Ask before touching the key. The cluster role's policy allows `kms:Encrypt`, `kms:Decrypt`, `kms:ListGrants`, `kms:DescribeKey` on **that key's ARN**, not `*`.
 - `upgrade_policy.support_type = "STANDARD"`: EKS upgrades at end of standard support instead of charging 6x for extended.
 - Add-ons with versions from `aws_eks_addon_version` (default for the cluster version). `vpc-cni` (`enableNetworkPolicy`, `ENABLE_PREFIX_DELEGATION`), `kube-proxy` and `eks-pod-identity-agent` **before** the node groups; `coredns` and `ebs-csi` after.
 
@@ -37,6 +37,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 
 - Launch template with `http_put_response_hop_limit = 1` so pods can't reach the node's instance credentials.
 - Node role: `AmazonEKSWorkerNodePolicy`, `AmazonEC2ContainerRegistryPullOnly`, and nothing an app needs.
+  - **Open question, ask before any node change:** the reference also attaches `AmazonEKS_CNI_Policy` to this role. The P2-aws draft moves it to the `aws-node` service account via Pod Identity. Any change that adds, edits or reuses the node role or a node group lists this under "Needs your decision".
 - One managed node group per zone so the cluster autoscaler can add a node where a pod's EBS volume is.
 
 ## Pod identity
@@ -57,10 +58,12 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - `sub` changed in 2026: repos created after 15 July carry IDs (`repo:owner@123/name@456`). `gh api repos/OWNER/REPO/actions/oidc/customization/sub` prints the real one; don't guess.
 - Allow `ecr:PutImage` (and the layer upload actions) on the one repository ARN; only `ecr:GetAuthorizationToken` needs `*`.
 
-## Open questions (sources disagree; ask the user, don't pick silently)
+## Open questions (sources disagree)
 
-- **`AmazonEKS_CNI_Policy` on the node role.** cplan attaches it; the P2-aws draft says give it to the `aws-node` service account via Pod Identity so nodes can't change network interfaces.
-- **Where the EKS KMS key lives.** cplan keeps it in the env root; the P2-aws draft puts keys, registry, CI role and backups in a `shared/` root that outlives the cluster.
+If your change creates, edits or reuses a resource named in one of these, list that question under "Needs your decision" in your report, with both options. Don't pick one silently.
+
+- **`AmazonEKS_CNI_Policy` on the node role** (`aws_iam_role.node`, any node group using it). cplan attaches it; the P2-aws draft says give it to the `aws-node` service account via Pod Identity so nodes can't change network interfaces.
+- **Where the EKS KMS key lives** (`aws_kms_key`, `encryption_config`). cplan keeps it in the env root; the P2-aws draft puts keys, registry, CI role and backups in a `shared/` root that outlives the cluster.
 
 ## Review checklist
 

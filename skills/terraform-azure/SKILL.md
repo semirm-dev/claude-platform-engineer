@@ -29,6 +29,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 - `local_account_disabled = true` and `azure_active_directory_role_based_access_control { azure_rbac_enabled = true }`: access through Azure roles (`Azure Kubernetes Service RBAC Cluster Admin/Writer/Reader` plus `Cluster User Role`), granted to groups.
 - `network_plugin = "azure"`, `network_plugin_mode = "overlay"`, `network_data_plane = "cilium"`, `network_policy = "cilium"`.
 - `oidc_issuer_enabled = true`, `workload_identity_enabled = true`.
+- **Open question, ask before changing the cluster resource:** no `key_management_service` in the reference; the P2-azure draft encrypts Secrets with a Key Vault key from `shared/`.
 - `automatic_upgrade_channel = "patch"`, `node_os_upgrade_channel = "NodeImage"`, maintenance on Sundays; minor upgrades are the user's call.
 - `sku_tier = "Standard"` with HA or prod (uptime SLA), `Free` otherwise.
 - `api_server_access_profile.authorized_ip_ranges` when the API is public; never `0.0.0.0/0`.
@@ -57,9 +58,11 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 - Azure matches `sub` as one exact string and GitHub's default `sub` is only repo + branch, so every workflow on `main` matches. Customize the repo's OIDC subject to include `job_workflow_ref`. Since July 2026 new repos carry IDs in `sub`; read it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`.
 - `AcrPush` on the one registry, never `Contributor` on the subscription.
 
-## Open questions (sources disagree; ask the user, don't pick silently)
+## Open questions (sources disagree)
 
-- **Secrets encryption.** The P2-azure draft encrypts Secrets with a Key Vault key (`key_management_service`, control plane identity with `Key Vault Crypto User` on the key, vault with purge protection) in a `shared/` root; cplan's AKS template doesn't set it.
+If your change creates, edits or reuses a resource named in one of these, list that question under "Needs your decision" in your report, with both options. Don't pick one silently.
+
+- **Secrets encryption** (`azurerm_kubernetes_cluster`, `key_management_service`, Key Vault). The P2-azure draft encrypts Secrets with a Key Vault key (`key_management_service`, control plane identity with `Key Vault Crypto User` on the key, vault with purge protection) in a `shared/` root; cplan's AKS template doesn't set it.
 
 ## Review checklist
 
