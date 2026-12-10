@@ -1,0 +1,73 @@
+---
+name: terraform-azure
+description: The user's rules for Terraform on Azure - AKS with Azure CNI overlay and Cilium, user-assigned identities, Entra ID RBAC and no local accounts, workload identity for pods, AcrPull-only kubelet identity, a system pool apart from zonal app pools, NAT gateway, flow logs, Flexible Server on private DNS with an ephemeral password and a delete lock, Application Gateway for Containers, one subscription per env, and keyless GitHub Actions through a managed identity's federated credential. Use this whenever the code has azurerm_* or azapi_* resources or the task involves AKS, Azure RBAC, managed identities, Key Vault, ACR, Postgres Flexible Server or an Azure subscription layout.
+---
+
+# Terraform on Azure
+
+> **Not yet proven on a real subscription.** These rules come from cplan's Azure templates (validated, `tfdep`-clean, never applied) and the user's drafted P-azure/T2-azure posts. When you rely on one, check the provider docs for that resource and tell the user what you couldn't confirm. Remove this note once a real project has applied it.
+
+Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexible Server Postgres, HTTPS). Start at `envs/prod/main.tf`, then `modules/platform/aks.tf`. `STEPS.md` has the bootstrap and "Before you go live".
+
+## Subscriptions and provider
+
+- One subscription per env plus ops for state and the ACR registry. IDs live in `subscriptions.json`, read with `jsondecode(file(...))`, not hardcoded.
+- Provider: `subscription_id` set explicitly, `storage_use_azuread = true` (state and storage without account keys), `resource_providers_to_register` listing exactly the services used (new subscriptions have them off), `features {}`.
+- No `default_tags` on azurerm: pass a `tags` map into the module and set `tags = var.tags` on every resource that takes it.
+- No Shared VPC equivalent: each subscription has its own VNet, peered to a hub later.
+
+## Network
+
+- One VNet per env with subnets for nodes, the gateway (Application Gateway for Containers only) and the database (delegated, Flexible Server only). Pods use the overlay range (`100.64.0.0/14`), so the VNet block only needs node IPs.
+- NAT gateway (StandardV2 spans zones, so one is enough with HA) with a `prevent_destroy` public IP partners can allowlist.
+- Node subnet: `default_outbound_access_enabled = false` (egress only through NAT) and a `Microsoft.Storage` service endpoint so backup traffic stays off NAT.
+- VNet flow logs to a storage account; Network Watcher is one per region and enabled outside Terraform.
+
+## AKS cluster
+
+- `identity { type = "UserAssigned" }` with a user-assigned identity that exists before the cluster, so its role assignments (`Network Contributor` on the **node subnet**, not the VNet or group) are there before AKS needs them.
+- `local_account_disabled = true` and `azure_active_directory_role_based_access_control { azure_rbac_enabled = true }`: access through Azure roles (`Azure Kubernetes Service RBAC Cluster Admin/Writer/Reader` plus `Cluster User Role`), granted to groups.
+- `network_plugin = "azure"`, `network_plugin_mode = "overlay"`, `network_data_plane = "cilium"`, `network_policy = "cilium"`.
+- `oidc_issuer_enabled = true`, `workload_identity_enabled = true`.
+- `automatic_upgrade_channel = "patch"`, `node_os_upgrade_channel = "NodeImage"`, maintenance on Sundays; minor upgrades are the user's call.
+- `sku_tier = "Standard"` with HA or prod (uptime SLA), `Free` otherwise.
+- `api_server_access_profile.authorized_ip_ranges` when the API is public; never `0.0.0.0/0`.
+- `prevent_destroy` on the cluster; control plane `kube-audit-admin` (not `kube-audit`, which logs every read) to Log Analytics.
+
+## Nodes
+
+- System pool (`default_node_pool`): at least 4 vCPUs, no Spot, one node per zone; app pods kept off unless app nodes are Spot.
+- App pools: one `azurerm_kubernetes_cluster_node_pool` per zone so the autoscaler can add a node in the zone a disk is in. Spot pools set the label/taint AKS adds itself, or every plan shows a diff.
+- Kubelet identity gets `AcrPull` on the one registry and nothing else. Apps get their own identities.
+
+## Pod identity
+
+- Workload identity: a user-assigned identity, an `azurerm_federated_identity_credential` with `issuer = azurerm_kubernetes_cluster.aks.oidc_issuer_url` and `subject = "system:serviceaccount:<ns>:<sa>"`, and role assignments scoped to the one resource. No secrets.
+
+## Postgres Flexible Server
+
+- Private access: delegated subnet + private DNS zone linked to the VNet, `public_network_access_enabled = false`.
+- Admin password from `ephemeral "random_password"` into the write-only `administrator_password_wo` (bump `administrator_password_wo_version` to change it): Azure needs one at create, but it never lands in state. Needs Terraform `>= 1.11`. Rotate it after first use.
+- `prevent_destroy` **and** `azurerm_management_lock` with `CanNotDelete`: a delete from the portal or CLI would take the backups with it.
+- Zone-redundant standby with HA; longer backup retention in prod.
+
+## Keyless CI (from the T2-azure draft)
+
+- A user-assigned managed identity (no app registration, no Entra ID rights needed) with a federated credential for `https://token.actions.githubusercontent.com`, in the ops/prod subscription with ACR.
+- Azure matches `sub` as one exact string and GitHub's default `sub` is only repo + branch, so every workflow on `main` matches. Customize the repo's OIDC subject to include `job_workflow_ref`. Since July 2026 new repos carry IDs in `sub`; read it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`.
+- `AcrPush` on the one registry, never `Contributor` on the subscription.
+
+## Open questions (sources disagree; ask the user, don't pick silently)
+
+- **Secrets encryption.** The P2-azure draft encrypts Secrets with a Key Vault key (`key_management_service`, control plane identity with `Key Vault Crypto User` on the key, vault with purge protection) in a `shared/` root; cplan's AKS template doesn't set it.
+
+## Review checklist
+
+- local accounts enabled, or Kubernetes RBAC without Entra ID
+- system-assigned identities whose roles race the cluster create
+- `Network Contributor`/`Contributor` on a VNet, group or subscription where a subnet or resource would do
+- kubelet identity with more than `AcrPull` on one registry; client secrets anywhere
+- `authorized_ip_ranges` containing `0.0.0.0/0`, or a public API with no ranges
+- Flexible Server with public access, a password in variables or state, or no delete lock
+- federated credential on the default `sub` (any workflow on the branch)
+- `tags` missing on resources (azurerm has no provider default)

@@ -1,0 +1,145 @@
+resource "google_service_account" "gke_nodes" {
+  account_id   = "${var.env}-gke-nodes"
+  display_name = "GKE nodes (${var.env})"
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "gke_nodes" {
+  project = var.project_id
+  role    = "roles/container.defaultNodeServiceAccount"
+  member  = "serviceAccount:${google_service_account.gke_nodes.email}"
+}
+
+# Nodes pull images from the one repository every env shares, created at bootstrap.
+resource "google_artifact_registry_repository_iam_member" "gke_nodes" {
+  project    = "acme-ops"
+  location   = var.region
+  repository = "apps"
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.gke_nodes.email}"
+}
+
+resource "google_container_cluster" "gke" {
+  name     = "${var.env}-gke"
+  location = var.location
+
+  network                   = local.network
+  subnetwork                = local.subnetwork
+  networking_mode           = "VPC_NATIVE"
+  default_max_pods_per_node = var.max_pods_per_node
+  datapath_provider         = "ADVANCED_DATAPATH" # Dataplane V2, enforces NetworkPolicy
+
+  # Deprecated in google provider 8.x. Its replacement, initial_node_count = 0, needs provider 8.x and GKE 1.36.4-gke.1469000+.
+  remove_default_node_pool = true
+  initial_node_count       = 1
+  deletion_protection      = true
+
+  ip_allocation_policy {
+    cluster_secondary_range_name  = "pods"
+    services_secondary_range_name = "services"
+  }
+
+  private_cluster_config {
+    enable_private_nodes    = true
+    enable_private_endpoint = true
+  }
+
+  control_plane_endpoints_config {
+    dns_endpoint_config {
+      allow_external_traffic = true # kubectl over the DNS endpoint, gated by IAM
+    }
+  }
+
+  master_authorized_networks_config {
+    gcp_public_cidrs_access_enabled = false
+  }
+
+  database_encryption {
+    state    = "ENCRYPTED"
+    key_name = data.google_kms_crypto_key.gke_secrets.id
+  }
+
+  workload_identity_config {
+    workload_pool = "${var.project_id}.svc.id.goog"
+  }
+
+  gateway_api_config {
+    channel = "CHANNEL_STANDARD"
+  }
+
+  # GKE's defaults today, pinned so a change in them doesn't silently drop app logs or Prometheus.
+  logging_config {
+    enable_components = ["SYSTEM_COMPONENTS", "WORKLOADS"]
+  }
+
+  # No enable_components: listing them would turn off the metric packages GKE adds by default (kube state, JobSet).
+  monitoring_config {
+    managed_prometheus {
+      enabled = true
+    }
+  }
+
+  release_channel {
+    channel = var.prod ? "STABLE" : "REGULAR"
+  }
+
+  maintenance_policy {
+    recurring_window {
+      start_time = "2026-01-03T02:00:00Z"
+      end_time   = "2026-01-03T08:00:00Z" # 6h x 8+ days: GKE needs 48h per 32 days
+      # Prod upgrades on quiet weekends; other envs on weekdays, when people are around to notice breakage.
+      recurrence = var.prod ? "FREQ=WEEKLY;BYDAY=SA,SU" : "FREQ=WEEKLY;BYDAY=TU,WE"
+    }
+  }
+
+  depends_on = [google_kms_crypto_key_iam_member.gke_secrets]
+}
+
+resource "google_container_node_pool" "default" {
+  name     = "default"
+  cluster  = google_container_cluster.gke.id
+  location = google_container_cluster.gke.location
+  # Zones for this pool's nodes, any of the region's. Default: the cluster's zones (all for HA, one otherwise).
+  # Set it here, not on the cluster, or the database pool gets it too.
+  # node_locations = ["europe-west1-b", "europe-west1-c"]
+
+  autoscaling {
+    total_min_node_count = var.node_min
+    total_max_node_count = var.node_max
+    location_policy      = "BALANCED"
+  }
+
+  management {
+    auto_repair  = true
+    auto_upgrade = true
+  }
+
+  upgrade_settings {
+    strategy        = "SURGE"
+    max_surge       = 1
+    max_unavailable = 0
+  }
+
+  node_config {
+    machine_type    = var.node_machine_type
+    disk_type       = var.node_disk_type
+    disk_size_gb    = 100
+    spot            = var.node_spot
+    image_type      = "COS_CONTAINERD"
+    service_account = google_service_account.gke_nodes.email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+    tags            = [local.node_tag]
+
+    workload_metadata_config {
+      mode = "GKE_METADATA"
+    }
+
+    shielded_instance_config {
+      enable_secure_boot          = true
+      enable_integrity_monitoring = true
+    }
+  }
+
+  depends_on = [google_project_iam_member.gke_nodes, google_artifact_registry_repository_iam_member.gke_nodes]
+}

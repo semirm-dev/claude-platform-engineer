@@ -1,0 +1,65 @@
+# Owned by the platform team. One public Gateway for the whole dev cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: infra
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: external
+  namespace: infra
+  annotations:
+    networking.gke.io/certmap: dev-certmap
+spec:
+  gatewayClassName: gke-l7-global-external-managed
+  addresses:
+    - type: NamedAddress
+      value: dev-ingress-ip
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          # Only namespaces labelled public-gateway=allowed can publish routes on the internet.
+          from: Selector
+          selector:
+            matchLabels:
+              public-gateway: allowed
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+# TLS 1.2+ only, with the SSL policy Terraform created.
+apiVersion: networking.gke.io/v1
+kind: GCPGatewayPolicy
+metadata:
+  name: external
+  namespace: infra
+spec:
+  default:
+    sslPolicy: dev-tls12
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: external
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https
+  namespace: infra
+spec:
+  parentRefs:
+    - name: external
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

@@ -1,0 +1,76 @@
+---
+name: terraform-gcp
+description: The user's rules for Terraform on Google Cloud - private GKE with the DNS endpoint and Dataplane V2, a minimal node service account, Workload Identity for pods, Secrets encrypted with a Cloud KMS key in its own root, VPC-native ranges, Cloud NAT and logged deny-all firewall, Cloud SQL on private IP, Shared VPC, keyless GitHub Actions through Workload Identity Federation, and testing against the floci emulator. Use this whenever the code has google_* resources or the task involves GKE, GCP IAM, Cloud SQL, Cloud KMS, Artifact Registry, Workload Identity (Federation) or a GCP project layout.
+---
+
+# Terraform on GCP
+
+Proven on real GKE (the user's P1-P3 and T2 posts, goplusplus, cplan). Working code:
+- `references/rendered/`: a full two-env plan (dev, prod with HA, Cloud SQL Postgres, HTTPS), validated and `tfdep`-clean. Start at `envs/prod/main.tf`, then `modules/platform/cluster.tf`. `STEPS.md` has the bootstrap and the "Before you go live" list.
+- `references/ci-identity/main.tf`: keyless GitHub Actions pushing to one Artifact Registry repo.
+
+## Projects and bootstrap
+
+- One project per env (`<prefix>-<env>`) plus `<prefix>-ops` for state and images. Created with `gcloud`, not Terraform, along with the versioned state bucket (`--uniform-bucket-level-access --public-access-prevention`).
+- One Artifact Registry repo `apps` in ops serves every env, so prod runs the exact image stg tested.
+- A new project's `default` VPC lets SSH/RDP in from anywhere: delete its firewall rules and the network before building. With an org, set `compute.skipDefaultNetworkCreation` and `compute.vmExternalIpAccess` (deny).
+- APIs in the module via `google_project_service` with `for_each` and `disable_on_destroy = false`; every resource that uses one `depends_on` it.
+
+## Network
+
+- VPC-native: one subnet per env with secondary ranges `pods` and `services`. Ranges can't change without a new cluster: pick them before the first apply and keep them clear of anything you'll peer or VPN to.
+- Nodes have no public IPs. `private_ip_google_access = true` reaches Google APIs and Artifact Registry; Cloud Router + Cloud NAT for Docker Hub, ghcr.io, Helm charts. Without NAT the first public image hangs in `ImagePullBackOff`.
+- NAT IPs are `google_compute_address` with `prevent_destroy` (partners allowlist them); 2+ in prod.
+- GCP's implicit deny logs nothing: add a deny-all ingress at priority `65534` with `log_config`, and subnet flow logs sampled at 10% (more while investigating; billed per GB).
+- Private services access range + `google_service_networking_connection` for Cloud SQL on private IP.
+- Shared VPC: networks in `<prefix>-net`, env projects attach as service projects; applied as its own root before the envs.
+
+## GKE cluster
+
+Everything here is in `references/rendered/modules/platform/cluster.tf`:
+- `enable_private_nodes = true` and `enable_private_endpoint = true`. kubectl goes through `control_plane_endpoints_config.dns_endpoint_config.allow_external_traffic = true`: IAM-checked on every call. `gcp_public_cidrs_access_enabled = false`. **Red flag:** `0.0.0.0/0` in `master_authorized_networks_config`.
+- `datapath_provider = "ADVANCED_DATAPATH"` (Dataplane V2, enforces NetworkPolicy).
+- `remove_default_node_pool = true`, `initial_node_count = 1`; nodes come only from `google_container_node_pool` resources. `deletion_protection = true`.
+- `release_channel`: `STABLE` for prod, `REGULAR` otherwise. `maintenance_policy` window: prod on weekends, others Tue/Wed.
+- `workload_identity_config.workload_pool = "<project>.svc.id.goog"`; node pool `workload_metadata_config.mode = "GKE_METADATA"` so pods never see node credentials.
+- `gateway_api_config.channel = "CHANNEL_STANDARD"`; a `google_compute_ssl_policy` with `min_tls_version = "TLS_1_2"` (GCP's default still allows 1.0).
+- Changing `location` replaces the cluster. Zonal for dev (no management fee for one zonal cluster per billing account), regional with HA.
+
+## Identities
+
+- **Node service account**, never the Compute Engine default (it usually has Editor): `roles/container.defaultNodeServiceAccount` on the project and `roles/artifactregistry.reader` on the `apps` repo only. The node pool `depends_on` both grants.
+- **Pods** get access through Workload Identity, directly on the resource, without a Google service account or key:
+  `member = "principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/<ns>/sa/<ksa>"`
+- **CI** (`references/ci-identity/main.tf`): Workload Identity Federation pool + OIDC provider for `https://token.actions.githubusercontent.com`, a CI service account, `roles/iam.workloadIdentityUser` for the repo's principalSet, and `roles/artifactregistry.writer` **on the one repository**. It lives in a shared root, not an env root, so destroying a cluster never deletes the images or CI access.
+  - `attribute_condition` pins **repository, ref and `job_workflow_ref`** (the workflow file). Repository + branch alone lets every workflow on `main`, including ones added later, push. No condition at all lets any GitHub repo use the pool.
+  - Workflow side: `permissions: id-token: write`, `google-github-actions/auth` with the provider name and service account.
+
+## Secrets encryption with KMS
+
+- `database_encryption { state = "ENCRYPTED", key_name = ... }` with a Cloud KMS key, 90-day rotation.
+- The key ring and key live in **their own root, `kms/<env>`**, applied once before the env and never destroyed: GCP never deletes a key ring and its name stays taken, so in the env root the first apply after a destroy fails with `409 KeyRing already exists`. The env root only looks it up with a `data` source.
+- The GKE service agent (`service-<number>@container-engine-robot.iam.gserviceaccount.com`) needs `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key; the cluster `depends_on` that grant or the create fails.
+- Disabling or destroying the key makes every Secret in the cluster unreadable.
+
+## Cloud SQL
+
+- Private IP only (`ipv4_enabled = false`, `private_network`), `depends_on` the service networking connection.
+- `deletion_protection = true` (Terraform) **and** `settings.deletion_protection_enabled = true` (API, also blocks console/gcloud).
+- Backups + PITR; retention 30 days in prod. HA (`availability_type = "REGIONAL"`) with the `ha` flag. Maintenance window Sunday 03:00.
+- Apps connect with the Cloud SQL Auth Proxy and Workload Identity or IAM DB auth. No passwords in manifests.
+
+## Testing on floci
+
+floci-gcp emulates the GCP APIs locally and starts a real k3s for each GKE cluster. Point the provider with `*_custom_endpoint` per API and a dummy `access_token`, both `var.emulator ? "..." : null` so the same file talks to real GCP with `emulator = false`. Resources floci doesn't support (Cloud Router, NAT, KMS key IAM as of 0.12.0) get `count = var.emulator ? 0 : 1`. floci proves the Terraform applies; it enforces none of private nodes, IAM or KMS, so security is only tested on real GKE.
+
+## Review checklist
+
+- nodes on the default compute service account, or a node SA with more than logs/metrics + repo reader
+- `enable_private_endpoint = false`, `0.0.0.0/0` in authorized networks, public node IPs
+- no `GKE_METADATA` on node pools; pods using node credentials or JSON keys
+- KMS key ring in the env root; cluster not `depends_on` the KMS grant to the GKE service agent
+- WIF provider without `attribute_condition`, or one missing `job_workflow_ref`; `artifactregistry.writer` on the project
+- Cloud SQL with a public IP or without both deletion protections
+- `disable_on_destroy` not false on `google_project_service`; resources not `depends_on` their API
+- no logged deny-all firewall rule; NAT/ingress IPs without `prevent_destroy`
+- secondary ranges or `location` changed on an existing cluster (forces replacement)

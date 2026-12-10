@@ -1,0 +1,45 @@
+terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 5.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.7"
+    }
+  }
+}
+
+resource "azurerm_resource_group" "env" {
+  name     = var.env
+  location = var.region
+  tags     = var.tags
+}
+
+data "azurerm_subscription" "current" {}
+
+resource "azurerm_consumption_budget_subscription" "env" {
+  count           = var.budget_amount == null ? 0 : 1
+  name            = "${var.env}-monthly"
+  subscription_id = data.azurerm_subscription.current.id
+  amount          = var.budget_amount
+  time_grain      = "Monthly"
+
+  time_period {
+    start_date = formatdate("YYYY-MM-01'T'00:00:00Z", timestamp())
+  }
+
+  dynamic "notification" {
+    for_each = [50, 90, 100]
+    content {
+      operator       = "GreaterThan"
+      threshold      = notification.value
+      contact_emails = var.alert_emails
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [time_period] # the start date only matters on create
+  }
+}

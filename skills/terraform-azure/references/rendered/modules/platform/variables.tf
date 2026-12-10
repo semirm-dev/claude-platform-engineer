@@ -1,0 +1,97 @@
+variable "env" {
+  description = "Environment name, e.g. dev or prod. Starts the names of this env's resources."
+  type        = string
+}
+
+variable "name" {
+  description = "Subscription name, the start of names that are global across Azure."
+  type        = string
+}
+
+variable "region" {
+  description = "Azure region every env shares, e.g. northeurope. Everything in this env lives here."
+  type        = string
+}
+
+variable "env_cidr" {
+  description = "One block (/16 to /22) per env per region. The module cuts it up with cidrsubnet()."
+  type        = string
+}
+
+variable "registry_id" {
+  description = "The container registry in the ops subscription the nodes pull from."
+  type        = string
+}
+
+variable "flow_logs_account" {
+  description = "Storage account for flow logs. Global: 3-24 lowercase letters and digits."
+  type        = string
+}
+
+variable "ha" {
+  description = "true spreads nodes over 3 zones, gives the database a standby and a bigger size, and turns on the cluster's uptime SLA. false keeps everything in one zone, which is cheaper."
+  type        = bool
+}
+
+variable "prod" {
+  description = "true: production. The cluster has the uptime SLA, and backups and logs are kept longer."
+  type        = bool
+}
+
+variable "kubernetes_version" {
+  description = "AKS Kubernetes version. Upgrade one minor version at a time, the least important env first. AKS supports each for about a year: https://learn.microsoft.com/azure/aks/supported-kubernetes-versions"
+  type        = string
+}
+
+variable "kubectl_cidrs" {
+  description = "Where kubectl may connect from; empty is anywhere. Entra ID still decides who gets in. If you set it, add the env's NAT IP as well: the nodes reach the API server through it."
+  type        = list(string)
+  default     = []
+}
+
+variable "node_machine_type" {
+  description = "VM size for the app nodes."
+  type        = string
+}
+
+variable "node_spot" {
+  description = "true: app nodes are Spot VMs, cheaper but Azure can take them back at any time."
+  type        = bool
+}
+
+variable "node_min" {
+  description = "Fewest app nodes, across all zones, so a multiple of 3 with HA."
+  type        = number
+}
+
+variable "node_max" {
+  description = "Most app nodes the autoscaler may add, across all zones."
+  type        = number
+}
+
+variable "max_pods_per_node" {
+  description = "30 to 250. Doesn't change how many nodes fit: each takes a /24 of pod IPs either way."
+  type        = number
+}
+
+variable "https" {
+  description = "true: a public load balancer for k8s/<env>/gateway.yaml."
+  type        = bool
+}
+
+variable "tags" {
+  description = "Tags on every resource, so billing and inventory can filter by them."
+  type        = map(string)
+}
+
+variable "budget_amount" {
+  description = "Monthly budget for the env in the billing currency; alerts at 50%, 90% and 100% of it. Null for no budget."
+  type        = number
+  default     = null
+}
+
+variable "alert_emails" {
+  description = "Get the budget alerts."
+  type        = list(string)
+  default     = []
+}
