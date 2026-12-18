@@ -57,7 +57,7 @@ Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workf
 
 - `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com`, in its own `ci/` root (or a shared one with the ECR repository). An account holds one provider per URL: if ops already has it, `import` it.
 - The role's trust policy checks `sub` **and** `job_workflow_ref`: one repo, `main`, one workflow file. Checking only `aud` lets any GitHub repo assume it.
-- **The example has the old `sub` format** (`repo:acme/app:ref:refs/heads/main`), so it rejects repos created, renamed or transferred after 15 July 2026. Those need `repo:owner@123/name@456:ref:refs/heads/main`. `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows which one the repo uses; don't copy the example's line without checking.
+- **`sub` comes from GitHub, not from the repo name.** The example takes it as `var.github_subject`, looked up with the `gh api` command in `STEPS.md` into `ci/terraform.tfvars` (not in the example, it differs per repo) and checked by the variable's validation. Repos created, renamed or transferred after 15 July 2026 have IDs in it (`repo:owner@123/name@456`), and a hardcoded `repo:owner/name` rejects them.
 - Allow `ecr:PutImage` (and the layer upload actions) on the one repository ARN. The example allows `apps/*`, because ECR has one repository per image; narrow it if the repo ships one app. Only `ecr:GetAuthorizationToken` needs `*`.
 
 ## Open questions (sources disagree)

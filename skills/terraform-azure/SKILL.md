@@ -58,7 +58,7 @@ Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workf
 
 - A user-assigned managed identity (no app registration, no Entra ID rights needed) with a federated credential for `https://token.actions.githubusercontent.com`, in the subscription with ACR, in its own `ci/` root.
 - Azure matches `sub` as one exact string and GitHub's default `sub` is only repo + branch, so every workflow on `main` matches. **Open question, ask before creating or changing the credential:** accept that, or customize the repo's subject (see below).
-- **The example has the old `sub` format** (`repo:acme/app:ref:refs/heads/main`), so it rejects repos created, renamed or transferred after 15 July 2026. Those need `repo:owner@123/name@456:ref:refs/heads/main`. `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows which one the repo uses; don't copy the example's line without checking.
+- **`sub` comes from GitHub, not from the repo name.** The example takes it as `var.github_subject`, looked up with the `gh api` command in `STEPS.md` into `ci/terraform.tfvars` (not in the example, it differs per repo) and checked by the variable's validation. Repos created, renamed or transferred after 15 July 2026 have IDs in it (`repo:owner@123/name@456`), and a hardcoded `repo:owner/name` rejects them.
 - `AcrPush` on the one registry, never `Contributor` on the subscription.
 
 ## Open questions (sources disagree)

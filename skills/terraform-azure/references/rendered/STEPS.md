@@ -275,7 +275,17 @@ curl -s https://app.example.com/healthz
 
 ## 8. GitHub Actions
 
-`ci/` creates the identity `github-ci` in `acme-ops` and lets GitHub Actions on `main` of `acme/app` use it to push to `acmeimages`, and nothing else: no other repo, branch or pull request, and no access to the env subscriptions. Unlike GCP and AWS, Azure can't check which workflow file runs, so any workflow on `main` of that repo can push. It runs after the bootstrap, since the registry must exist:
+`ci/` creates the identity `github-ci` in `acme-ops` and lets GitHub Actions on `main` of `acme/app` use it to push to `acmeimages`, and nothing else: no other repo, branch or pull request, and no access to the env subscriptions. Unlike GCP and AWS, Azure can't check which workflow file runs, so any workflow on `main` of that repo can push. It runs after the bootstrap, since the registry must exist.
+
+First look up how GitHub names your repo in its tokens. Newer repos have IDs in there, and the trust must match exactly. You need the GitHub CLI (`gh`), logged in with access to the repo:
+
+```bash
+gh api repos/acme/app/actions/oidc/customization/sub \
+  --jq '"github_subject = \"\(.sub_claim_prefix)\""' > ci/terraform.tfvars
+cat ci/terraform.tfvars   # repo:acme/app, maybe with @<id> after each name
+```
+
+Commit that file, it holds no secrets. If you ever rename or transfer the repo, change its name in `ci/main.tf` too, then run this again and apply `ci/`.
 
 ```bash
 terraform -chdir=ci init

@@ -299,6 +299,16 @@ curl -s https://app.example.com/healthz
 
 `ci/` lets `.github/workflows/app.yaml` on `main` of `acme/app` push to the `apps/*` ECR repositories in `acme-ops`, and nothing else: no other repo, branch, workflow or pull request, and no access to the env accounts. It runs after the bootstrap, since the repositories must exist. An account holds one GitHub OIDC provider: if `acme-ops` already has one, import it first with `terraform -chdir=ci import aws_iam_openid_connect_provider.github arn:aws:iam::<account ID>:oidc-provider/token.actions.githubusercontent.com`.
 
+First look up how GitHub names your repo in its tokens. Newer repos have IDs in there, and the trust must match exactly. You need the GitHub CLI (`gh`), logged in with access to the repo:
+
+```bash
+gh api repos/acme/app/actions/oidc/customization/sub \
+  --jq '"github_subject = \"\(.sub_claim_prefix)\""' > ci/terraform.tfvars
+cat ci/terraform.tfvars   # repo:acme/app, maybe with @<id> after each name
+```
+
+Commit that file, it holds no secrets. If you ever rename or transfer the repo, change its name in `ci/main.tf` too, then run this again and apply `ci/`.
+
 ```bash
 terraform -chdir=ci init
 terraform -chdir=ci plan -out=tfplan
