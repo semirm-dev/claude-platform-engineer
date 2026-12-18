@@ -52,10 +52,13 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 - `prevent_destroy` **and** `azurerm_management_lock` with `CanNotDelete`: a delete from the portal or CLI would take the backups with it.
 - Zone-redundant standby with HA; longer backup retention in prod.
 
-## Keyless CI (from the T2-azure draft)
+## Keyless CI
 
-- A user-assigned managed identity (no app registration, no Entra ID rights needed) with a federated credential for `https://token.actions.githubusercontent.com`, in the ops/prod subscription with ACR.
-- Azure matches `sub` as one exact string and GitHub's default `sub` is only repo + branch, so every workflow on `main` matches. Customize the repo's OIDC subject to include `job_workflow_ref`. Since July 2026 new repos carry IDs in `sub`; read it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`.
+Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workflows/app.yaml`.
+
+- A user-assigned managed identity (no app registration, no Entra ID rights needed) with a federated credential for `https://token.actions.githubusercontent.com`, in the subscription with ACR, in its own `ci/` root.
+- Azure matches `sub` as one exact string and GitHub's default `sub` is only repo + branch, so every workflow on `main` matches. **Open question, ask before creating or changing the credential:** accept that, or customize the repo's subject (see below).
+- **The example has the old `sub` format** (`repo:acme/app:ref:refs/heads/main`), so it rejects repos created, renamed or transferred after 15 July 2026. Those need `repo:owner@123/name@456:ref:refs/heads/main`. `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows which one the repo uses; don't copy the example's line without checking.
 - `AcrPush` on the one registry, never `Contributor` on the subscription.
 
 ## Open questions (sources disagree)
@@ -63,6 +66,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 If your change creates, edits or reuses a resource named in one of these, list that question under "Needs your decision" in your report, with both options. Don't pick one silently.
 
 - **Secrets encryption** (`azurerm_kubernetes_cluster`, `key_management_service`, Key Vault). The P2-azure draft encrypts Secrets with a Key Vault key (`key_management_service`, control plane identity with `Key Vault Crypto User` on the key, vault with purge protection) in a `shared/` root; cplan's AKS template doesn't set it.
+- **Which workflows may push** (`azurerm_federated_identity_credential`). cplan trusts the default `sub`, so any workflow on `main` of the repo can push, and the repo needs no extra setup. The T2-azure draft customizes the repo's OIDC subject to include `job_workflow_ref`, so only one workflow file can; that changes `sub` for every cloud login from that repo.
 
 ## Review checklist
 
@@ -72,5 +76,5 @@ If your change creates, edits or reuses a resource named in one of these, list t
 - kubelet identity with more than `AcrPull` on one registry; client secrets anywhere
 - `authorized_ip_ranges` containing `0.0.0.0/0`, or a public API with no ranges
 - Flexible Server with public access, a password in variables or state, or no delete lock
-- federated credential on the default `sub` (any workflow on the branch)
+- federated credential on the default `sub` (any workflow on the branch) without the user having chosen that, or on a `sub` format the repo doesn't send
 - `tags` missing on resources (azurerm has no provider default)

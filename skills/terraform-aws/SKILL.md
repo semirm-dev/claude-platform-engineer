@@ -51,12 +51,14 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - `storage_encrypted = true`, `publicly_accessible = false`, database subnets only, a security group allowing the port from the cluster only.
 - `deletion_protection = true`, `skip_final_snapshot = false`, Multi-AZ with HA, 30-day backups in prod.
 
-## Keyless CI (from the T2-aws draft)
+## Keyless CI
 
-- `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com`, in a shared root with the ECR repository.
+Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workflows/app.yaml`.
+
+- `aws_iam_openid_connect_provider` for `https://token.actions.githubusercontent.com`, in its own `ci/` root (or a shared one with the ECR repository). An account holds one provider per URL: if ops already has it, `import` it.
 - The role's trust policy checks `sub` **and** `job_workflow_ref`: one repo, `main`, one workflow file. Checking only `aud` lets any GitHub repo assume it.
-- `sub` changed in 2026: repos created after 15 July carry IDs (`repo:owner@123/name@456`). `gh api repos/OWNER/REPO/actions/oidc/customization/sub` prints the real one; don't guess.
-- Allow `ecr:PutImage` (and the layer upload actions) on the one repository ARN; only `ecr:GetAuthorizationToken` needs `*`.
+- **The example has the old `sub` format** (`repo:acme/app:ref:refs/heads/main`), so it rejects repos created, renamed or transferred after 15 July 2026. Those need `repo:owner@123/name@456:ref:refs/heads/main`. `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows which one the repo uses; don't copy the example's line without checking.
+- Allow `ecr:PutImage` (and the layer upload actions) on the one repository ARN. The example allows `apps/*`, because ECR has one repository per image; narrow it if the repo ships one app. Only `ecr:GetAuthorizationToken` needs `*`.
 
 ## Open questions (sources disagree)
 
@@ -71,7 +73,7 @@ If your change creates, edits or reuses a resource named in one of these, list t
 - IMDS hop limit above 1; app permissions on the node role
 - IAM policies with `Resource = "*"` beyond `ecr:GetAuthorizationToken`; KMS permissions not scoped to the key
 - `aws-auth` ConfigMap instead of access entries; static access keys anywhere
-- OIDC trust policy checking only `aud`, or `sub` without `job_workflow_ref`
+- OIDC trust policy checking only `aud`, `sub` without `job_workflow_ref`, or a `sub` format the repo doesn't send
 - RDS public, unencrypted, without deletion protection, or with a password in variables/state
 - add-ons not ordered before node groups; no log retention on the control plane log group
 - missing S3 gateway endpoint; single NAT with HA

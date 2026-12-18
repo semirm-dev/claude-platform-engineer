@@ -7,7 +7,8 @@ description: The user's rules for Terraform on Google Cloud - private GKE with t
 
 Proven on real GKE (the user's P1-P3 and T2 posts, goplusplus, cplan). Working code:
 - `references/rendered/`: a full two-env plan (dev, prod with HA, Cloud SQL Postgres, HTTPS), validated and `tfdep`-clean. Start at `envs/prod/main.tf`, then `modules/platform/cluster.tf`. `STEPS.md` has the bootstrap and the "Before you go live" list.
-- `references/ci-identity/main.tf`: keyless GitHub Actions pushing to one Artifact Registry repo.
+- `references/rendered/ci/main.tf` + `.github/workflows/app.yaml`: keyless GitHub Actions pushing to the `apps` repo made at bootstrap. Use this one by default.
+- `references/ci-identity/main.tf`: the same trust, for a shared root that also creates the Artifact Registry repo in Terraform.
 
 ## Projects and bootstrap
 
@@ -41,8 +42,10 @@ Everything here is in `references/rendered/modules/platform/cluster.tf`:
 - **Node service account**, never the Compute Engine default (it usually has Editor): `roles/container.defaultNodeServiceAccount` on the project and `roles/artifactregistry.reader` on the `apps` repo only. The node pool `depends_on` both grants.
 - **Pods** get access through Workload Identity, directly on the resource, without a Google service account or key:
   `member = "principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/<ns>/sa/<ksa>"`
-- **CI** (`references/ci-identity/main.tf`): Workload Identity Federation pool + OIDC provider for `https://token.actions.githubusercontent.com`, a CI service account, `roles/iam.workloadIdentityUser` for the repo's principalSet, and `roles/artifactregistry.writer` **on the one repository**. It lives in a shared root, not an env root, so destroying a cluster never deletes the images or CI access.
+- **CI** (`references/rendered/ci/main.tf`): Workload Identity Federation pool + OIDC provider for `https://token.actions.githubusercontent.com`, a CI service account, `roles/iam.workloadIdentityUser` for the repo's principalSet, and `roles/artifactregistry.writer` **on the one repository**. It lives in its own `ci/` root (or a shared one), not an env root, so destroying a cluster never deletes the images or CI access.
   - `attribute_condition` pins **repository, ref and `job_workflow_ref`** (the workflow file). Repository + branch alone lets every workflow on `main`, including ones added later, push. No condition at all lets any GitHub repo use the pool.
+  - A deleted pool keeps its ID for 30 days, so destroying and re-applying that root fails until then.
+  - Matching `repository`, not `sub`, means GitHub's newer `sub` format doesn't break it.
   - Workflow side: `permissions: id-token: write`, `google-github-actions/auth` with the provider name and service account.
 
 ## Secrets encryption with KMS

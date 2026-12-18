@@ -1,6 +1,6 @@
 ---
 name: terraform-guidelines
-description: The user's Terraform guidelines for any cloud - repo layout (one shared module, thin env roots, separate roots for what must outlive an env), remote state, version pinning, default labels/tags, naming, explicit depends_on on IAM grants and APIs, protecting stateful resources, attributes that force replacement, keyless identities and least privilege, and how to verify with fmt, validate, tfdep and plan. Use this whenever writing, reviewing, refactoring or designing ANY Terraform or OpenTofu code, adding a resource or module, laying out a new infrastructure repo, or deciding where a resource's state should live - even if the user doesn't mention guidelines or style.
+description: The user's Terraform guidelines for any cloud - repo layout (one shared module, thin env roots, separate roots for what must outlive an env), remote state, version pinning, default labels/tags, naming, explicit depends_on on IAM grants and APIs, protecting stateful resources, attributes that force replacement, keyless identities and least privilege, running plan and apply in CI, recovering from a failed apply or stuck state lock, and how to verify with fmt, validate, tfdep and plan. Use this whenever writing, reviewing, refactoring or designing ANY Terraform or OpenTofu code, adding a resource or module, laying out a new infrastructure repo, or deciding where a resource's state should live - even if the user doesn't mention guidelines or style.
 ---
 
 # Terraform guidelines
@@ -15,7 +15,8 @@ Validated examples for each cloud live in `~/.claude/skills/terraform-{gcp,aws,a
 modules/platform/        one module for all envs, one file per thing: network.tf, cluster.tf, database.tf, ingress.tf, backups.tf
 envs/<env>/main.tf       backend, provider, default labels, and the module call with that env's sizes and CIDR. Nothing else.
 kms/<env>/main.tf        keys that must survive a destroy of the env (GCP key rings can never be deleted)
-shared/ or network/      what several envs use or must outlive a cluster: image registry, CI identity, Shared VPC, backups
+ci/main.tf               what lets GitHub Actions push images: OIDC trust and an identity with push on the registry only
+shared/ or network/      what else several envs use or must outlive a cluster: image registry, Shared VPC, backups
 ```
 
 - **Envs differ only in values,** never in code. `dev` and `prod` call the same module; `ha`, `prod`, sizes and CIDR are inputs.
@@ -26,7 +27,9 @@ shared/ or network/      what several envs use or must outlive a cluster: image 
 
 ## State and versions
 
-- Remote backend in the ops project/account, bucket created at bootstrap (not by Terraform), **versioned**, with public access blocked. One `prefix`/`key` per root: `platform/<env>`, `kms/<env>`.
+- Remote backend in the ops project/account, bucket created at bootstrap (not by Terraform), **versioned**, with public access blocked. One `prefix`/`key` per root: `platform/<env>`, `kms/<env>`, `ci`.
+- **Ops is its own `<prefix>-ops` by default.** One of the envs (say prod) can play that role instead, with one project less to run. The catch: whoever applies another env needs access to that env's project, and deleting it loses every env's state and images.
+- State locking is always on. GCS and Azure lock by themselves; S3 needs `use_lockfile = true`.
 - `required_version` is the lowest version whose features the root uses: `">= 1.6"` baseline, `1.7` for `removed` blocks, `1.11` for `ephemeral` resources and write-only (`*_wo`) arguments. Every provider pinned with `~>` (`version = "~> 7.0"`). Commit `.terraform.lock.hcl`; gitignore `.terraform/`, `*.tfplan`, `*.tfstate*`.
 - No secrets in state if you can avoid it: let the cloud generate DB admin passwords into its secret store, or set them outside Terraform.
 
@@ -56,8 +59,30 @@ Terraform orders resources by references. It cannot see that a resource needs an
 - **No long-lived keys anywhere:** no service account JSON keys, access keys or client secrets in CI or in Kubernetes. CI uses OIDC federation; pods use the cloud's workload identity.
 - **Grant on the one resource,** not the project/account/subscription: `artifactregistry.writer` on the repository, `ecr:PutImage` on the one repository ARN, `AcrPush` on the one registry.
 - **Nodes get the minimum** (logs/metrics + image pull). Anything an app needs goes to the app's own identity.
-- **Federation trust is pinned** to repo, branch and workflow file, never just the issuer or audience.
+- **Federation trust is pinned** to repo, branch and workflow file, never just the issuer or audience. Azure can only match `sub`, see `terraform-azure`.
+- **GitHub's `sub` has two formats.** Repos created, renamed or transferred after 15 July 2026 send `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`; older ones send `repo:OWNER/REPO:ref:refs/heads/main` unless they opted in. A trust on the wrong one rejects every login. Check with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`, don't guess.
 - `0.0.0.0/0` on a control plane or admin port is a red flag. Prefer identity-gated endpoints over IP allowlists.
+
+## Terraform in CI
+
+PR: plan, posted as a comment. Merge to `main`: plan, approval, apply that exact plan.
+
+- **Two identities.** The plan one is read-only (plus state read), because a PR can run its own code with it. The apply one is trusted only for `environment:production`, which has required reviewers and deploys from `main` only.
+- **Apply the saved plan** (`-out=tfplan`), never a fresh one nobody read. The plan file can hold secrets: keep the artifact for a day at most.
+- Plan with `-lock=false` (the plan identity can't write a lock, and Terraform rejects a stale saved plan). Apply with `-lock-timeout=5m`.
+- `init -input=false -lockfile=readonly`. Runs on `main` queue and never cancel each other; a newer commit may cancel only a PR's plan.
+- `errored.tfstate` disappears with the runner: retry `state push` in the job, and if that fails keep it only as an encrypted artifact.
+
+## When an apply goes wrong
+
+Terraform doesn't roll back. Diagnose with read-only commands, then give the user the fix to run: the commands below change state, so don't run them unless asked.
+
+- **Failed halfway:** the state is usually right. Fix the cause and plan again. Resources that failed during setup may be tainted and get replaced, so read the plan.
+- **"Error acquiring the state lock":** check `Who` and `Created` in the error. Only if that run is really dead: `terraform force-unlock <ID>`, then `plan`.
+- **"Failed to save state":** keep the `errored.tfstate` left in that root and run `terraform state push errored.tfstate`, then `plan`. Without it Terraform doesn't know what it just created. Delete the file afterwards, it holds secrets.
+- **"Already exists":** the resource was created but never saved. Bring it in with an `import` block, don't delete it.
+- **Damaged state:** restore an older version from the bucket, then `plan` and import what's missing.
+- Back up before touching state: `terraform state pull > backup.tfstate` (secrets inside, never commit it).
 
 ## Verify
 
@@ -69,7 +94,7 @@ tfdep .
 tflint            # only if the repo has .tflint.hcl
 terraform plan    # only with real credentials and state; read it for replace/destroy
 ```
-Never `apply`, `destroy`, `import`, `state rm/mv` or `force-unlock` unless the user asked. When reporting, say what the next plan should show: adds, changes, and anything replaced or destroyed.
+Never `apply`, `destroy`, `import`, `state rm/mv/push` or `force-unlock` unless the user asked. When reporting, say what the next plan should show: adds, changes, and anything replaced or destroyed.
 
 ## Review checklist
 
@@ -77,7 +102,8 @@ When reviewing Terraform, flag:
 - a destroy or replace of something stateful (DB, cluster, bucket, key, static IP), or an attribute change that forces one
 - grants on the project/account/subscription where one resource would do; `*` resources in IAM policies; nodes with more than pull + logs
 - long-lived keys or secrets (JSON keys, access keys, client secrets, passwords in variables or manifests)
-- federation trust without a repo/branch/workflow condition
+- federation trust without a repo/branch/workflow condition, or on a `sub` format the repo doesn't send
+- CI where a PR can reach the apply identity, or where apply doesn't use the approved plan
 - resources using an API or IAM grant they don't `depends_on`
 - stateful resources without deletion protection; APIs with `disable_on_destroy` left true
 - things that must outlive the env (keys, registry, CI identity, backups) in the env's root

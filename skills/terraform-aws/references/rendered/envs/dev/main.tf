@@ -13,7 +13,7 @@ terraform {
     key          = "platform/dev.tfstate"
     region       = "eu-west-1"
     profile      = "acme-ops"
-    use_lockfile = true
+    use_lockfile = true # one apply at a time; S3 has no locking without this
   }
 }
 
