@@ -1,0 +1,70 @@
+# Only images our CI built and signed may run in `web`. Starts in Audit: it reports, it blocks nothing.
+# Change: the registry (5 times), acme/app and the workflow file (twice), and `providers`
+# to google, amazon or azure. Kyverno needs read access to that registry.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-web-images
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  webhookTimeoutSeconds: 30 # it calls the registry and Rekor; 10 is too short with a cold cache
+  rules:
+    # verifyImages skips any image it does not match, so this pins web to the CI registry
+    - name: only-ci-registry
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [web]
+      validate:
+        # Audit until every running image verifies, then Enforce
+        failureAction: Audit
+        message: "Images in web must come from europe-west1-docker.pkg.dev/acme-ops/apps/."
+        pattern:
+          spec:
+            =(initContainers):
+              - image: "europe-west1-docker.pkg.dev/acme-ops/apps/*"
+            =(ephemeralContainers):
+              - image: "europe-west1-docker.pkg.dev/acme-ops/apps/*"
+            containers:
+              - image: "europe-west1-docker.pkg.dev/acme-ops/apps/*"
+    - name: signed-by-ci
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [web]
+      verifyImages:
+        - imageReferences:
+            - "europe-west1-docker.pkg.dev/acme-ops/apps/*"
+          # Audit until every running image verifies, then Enforce
+          failureAction: Audit
+          # Kyverno refuses mutateDigest: true on Audit. Turn it on with Enforce.
+          mutateDigest: false
+          verifyDigest: true
+          required: true
+          imageRegistryCredentials:
+            providers: [google]
+          attestors:
+            - entries:
+                - keyless:
+                    issuer: "https://token.actions.githubusercontent.com"
+                    subjectRegExp: '^https://github\.com/acme/app/\.github/workflows/app\.yaml@refs/heads/main$'
+                    rekor:
+                      url: https://rekor.sigstore.dev
+          attestations:
+            # Pushed by `cosign attest --type cyclonedx`
+            - type: https://cyclonedx.org/bom
+              attestors:
+                - entries:
+                    - keyless:
+                        issuer: "https://token.actions.githubusercontent.com"
+                        subjectRegExp: '^https://github\.com/acme/app/\.github/workflows/app\.yaml@refs/heads/main$'
+                        rekor:
+                          url: https://rekor.sigstore.dev
+              conditions:
+                - all:
+                    - key: "{{ bomFormat }}"
+                      operator: Equals
+                      value: CycloneDX

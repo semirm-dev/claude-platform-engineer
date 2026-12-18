@@ -65,12 +65,15 @@ Terraform orders resources by references. It cannot see that a resource needs an
 
 ## Terraform in CI
 
-PR: plan, posted as a comment. Merge to `main`: plan, approval, apply that exact plan.
+PR: plan dev and prod, each posted as a comment. Merge to `main`: plan and apply dev, then plan prod, approval, apply that exact plan. Example: `references/ci/terraform.yaml` and `terraform-env.yaml` (AWS; not yet proven on a real account).
 
-- **Two identities.** The plan one is read-only (plus state read), because a PR can run its own code with it. The apply one is trusted only for `environment:production`, which has required reviewers and deploys from `main` only.
+- **dev before prod, in one run.** Prod is planned after dev is applied, and skipped if dev failed. Dev applies without approval, because its plan was read in the PR; prod always waits for a person. No changes means no apply and no approval.
+- **Two identities per env.** The plan one is read-only (plus state read), because a PR can run its own code with it. The apply one is trusted only for its GitHub environment: `environment:dev`, or `environment:production` with required reviewers. Both deploy from `main` only.
+- **`ci/` and `kms/` are applied by hand,** never by the pipeline: it must not be able to widen its own access or replace a key.
+- **A revert is not a rollback.** Reverting a commit that added something plans a destroy. Fix forward, and read the plan of a revert like any other.
 - **Apply the saved plan** (`-out=tfplan`), never a fresh one nobody read. The plan file can hold secrets: keep the artifact for a day at most.
 - Plan with `-lock=false` (the plan identity can't write a lock, and Terraform rejects a stale saved plan). Apply with `-lock-timeout=5m`.
-- `init -input=false -lockfile=readonly`. Runs on `main` queue and never cancel each other; a newer commit may cancel only a PR's plan.
+- `init -input=false -lockfile=readonly`. Runs on `main` queue and never cancel each other; a newer commit may cancel only a PR's plan. A prod plan waiting for approval holds back the next run, so approve or reject it.
 - `errored.tfstate` disappears with the runner: retry `state push` in the job, and if that fails keep it only as an encrypted artifact.
 
 ## When an apply goes wrong
@@ -103,7 +106,7 @@ When reviewing Terraform, flag:
 - grants on the project/account/subscription where one resource would do; `*` resources in IAM policies; nodes with more than pull + logs
 - long-lived keys or secrets (JSON keys, access keys, client secrets, passwords in variables or manifests)
 - federation trust without a repo/branch/workflow condition, or on a `sub` format the repo doesn't send
-- CI where a PR can reach the apply identity, or where apply doesn't use the approved plan
+- CI where a PR can reach the apply identity, where apply doesn't use the approved plan, or where prod can apply before dev or without a person
 - resources using an API or IAM grant they don't `depends_on`
 - stateful resources without deletion protection; APIs with `disable_on_destroy` left true
 - things that must outlive the env (keys, registry, CI identity, backups) in the env's root

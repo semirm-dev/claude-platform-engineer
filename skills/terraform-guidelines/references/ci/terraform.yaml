@@ -1,0 +1,68 @@
+# Terraform for envs/dev, then envs/prod. Copy both files into .github/workflows/.
+#   PR:    plan dev and prod, each posted as a comment.
+#   Merge: plan and apply dev, then plan prod -> approval -> apply that exact plan.
+# The steps are in terraform-env.yaml. AWS here; for GCP or Azure replace its login steps.
+#
+# Needs before the first run:
+#   - remote state with locking, and .terraform.lock.hcl committed with linux_amd64 hashes
+#   - repo variables: AWS_TF_{PLAN,APPLY}_ROLE_{DEV,PROD}, the roles' ARNs
+#   - environments "dev" and "production", both deploying from main only; required reviewers on
+#     "production". Check your GitHub plan has them: without reviewers, prod applies by itself.
+#   - trust policies on those roles, matched on the OIDC "sub" claim:
+#       plan (read-only + state read): repo:ORG/REPO:pull_request and repo:ORG/REPO:ref:refs/heads/main
+#       apply dev:                     repo:ORG/REPO:environment:dev, nothing else
+#       apply prod:                    repo:ORG/REPO:environment:production, nothing else
+#     Repos created after 15 July 2026 send another format, see "Identity" in terraform-guidelines.
+#   - no `profile` in the roots' provider and backend: the runner has none. Use AWS_PROFILE locally.
+#     Provider and state then share one login, so each role also needs the state bucket.
+#   - .github/state-recovery.crt, to encrypt a state that couldn't be uploaded. Create it once, commit
+#     only the .crt and keep the .key outside GitHub:
+#       openssl req -x509 -newkey rsa:4096 -days 3650 -subj "/CN=terraform-state-recovery" \
+#         -keyout state-recovery.key -out state-recovery.crt
+#
+# ci/, which holds these roles, is applied by hand: the pipeline must not change its own access.
+name: terraform
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - envs/**
+      - modules/**
+      - .github/workflows/terraform*.yaml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+# A new commit cancels the PR's older plan. On main, runs queue: a run waiting for approval holds
+# back the next one, so approve or reject it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dev:
+    uses: ./.github/workflows/terraform-env.yaml
+    permissions: &permissions
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      env: dev
+      environment: dev
+      plan_role: ${{ vars.AWS_TF_PLAN_ROLE_DEV }}
+      apply_role: ${{ vars.AWS_TF_APPLY_ROLE_DEV }}
+
+  # Skipped if dev failed
+  prod:
+    needs: dev
+    uses: ./.github/workflows/terraform-env.yaml
+    permissions: *permissions
+    with:
+      env: prod
+      environment: production
+      plan_role: ${{ vars.AWS_TF_PLAN_ROLE_PROD }}
+      apply_role: ${{ vars.AWS_TF_APPLY_ROLE_PROD }}

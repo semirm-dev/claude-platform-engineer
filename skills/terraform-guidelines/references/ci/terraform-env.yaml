@@ -1,0 +1,215 @@
+# Plan one env, and on main apply that plan. Called by terraform.yaml, once per env.
+name: terraform-env
+
+on:
+  workflow_call:
+    inputs:
+      env: # the folder in envs/
+        type: string
+        required: true
+      environment: # the GitHub environment that guards the apply
+        type: string
+        required: true
+      plan_role:
+        type: string
+        required: true
+      apply_role:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TF_WORKING_DIR: envs/${{ inputs.env }}
+  TF_VERSION: "1.11.4"
+  TF_IN_AUTOMATION: "true"
+  AWS_REGION: eu-central-1
+
+jobs:
+  # Credential: the read-only plan role. A PR can run its own code here, so never give it more.
+  plan:
+    # Fork PRs can't get AWS credentials
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write        # AWS OIDC
+      pull-requests: write   # plan comment
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+    # An explicit bash turns on pipefail, so `| tee` can't hide a failed plan
+    defaults:
+      run:
+        shell: bash
+        working-directory: envs/${{ inputs.env }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive -diff "$GITHUB_WORKSPACE"
+      - name: Log in to AWS (plan role)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.plan_role }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Init
+        run: terraform init -input=false -lockfile=readonly
+      - name: Validate
+        run: terraform validate -no-color
+
+      # -lock=false: the plan role can't write a lock, and a cancelled run can't leave one behind.
+      # Apply takes the lock, and Terraform rejects the plan if the state changed in between.
+      - name: Plan
+        id: plan
+        run: |
+          code=0
+          terraform plan -input=false -no-color -lock=false -detailed-exitcode -out=tfplan 2>&1 | tee plan.txt || code=$?
+          case $code in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+
+      - name: Show the plan to the approver
+        if: github.event_name == 'push'
+        run: |
+          {
+            echo '~~~~'
+            head -c 900000 plan.txt
+            echo
+            echo '~~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Also runs after a failure, so an old plan never looks current
+      - name: Comment the plan on the PR
+        if: github.event_name == 'pull_request' && !cancelled()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          JOB_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const fs = require('fs');
+            const dir = process.env.TF_WORKING_DIR;
+            const file = `${dir}/plan.txt`;
+            const max = 60000;
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            let plan = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'Failed before the plan ran, see the log.';
+            if (plan.length > max) plan = plan.slice(0, max) + '\n... (truncated, full plan in the log)';
+
+            const marker = `<!-- terraform-plan-comment ${dir} -->`;
+            const body = [
+              marker,
+              `### Terraform plan \`${dir}\`: ${process.env.JOB_STATUS}`,
+              `Commit ${context.payload.pull_request.head.sha}, [log](${runUrl})`,
+              '',
+              '~~~~',
+              plan,
+              '~~~~',
+            ].join('\n');
+
+            const pr = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, { ...pr, per_page: 100 });
+            const existing = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...pr, body });
+            }
+
+      # The plan file can hold secrets in plain text, and anyone who can read the repo can download it
+      - name: Save the plan for apply
+        if: github.event_name == 'push' && steps.plan.outputs.changes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-${{ inputs.env }}
+          path: ${{ env.TF_WORKING_DIR }}/tfplan
+          retention-days: 1
+          overwrite: true   # for re-runs
+
+  # Waits for approval if the environment has reviewers, then applies the plan shown in the run
+  # summary. Skipped when nothing changes.
+  # Credential: the apply role, only reachable through its environment.
+  apply:
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.changes == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90   # includes up to 15 for retrying the state upload
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: envs/${{ inputs.env }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Download the approved plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan-${{ inputs.env }}
+          path: ${{ env.TF_WORKING_DIR }}
+      - name: Log in to AWS (apply role)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.apply_role }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Init
+        run: terraform init -input=false -lockfile=readonly
+      # exec: a cancelled job signals Terraform itself, not the shell, so it can try to save its state
+      - name: Apply
+        run: exec terraform apply -input=false -no-color -lock-timeout=5m tfplan
+
+      # errored.tfstate only exists if Terraform couldn't upload the state. Without it, Terraform
+      # forgets what this run created. Log in again, as expired credentials may be the cause.
+      - name: Log in again to save the state
+        if: always() && hashFiles(format('envs/{0}/errored.tfstate', inputs.env)) != ''
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.apply_role }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Retry the state upload
+        id: retry
+        if: always() && hashFiles(format('envs/{0}/errored.tfstate', inputs.env)) != ''
+        run: |
+          for i in {1..10}; do
+            terraform state push -lock-timeout=30s errored.tfstate && exit 0
+            echo "Attempt $i of 10 failed"
+            sleep 60
+          done
+          exit 1
+
+      # Last resort, recover by hand: "When an apply goes wrong" in terraform-guidelines.
+      # State holds secrets and anyone who can read the repo can download artifacts, so encrypt it.
+      - name: Encrypt the unsaved state
+        id: encrypt
+        if: always() && hashFiles(format('envs/{0}/errored.tfstate', inputs.env)) != '' && steps.retry.outcome != 'success'
+        run: |
+          openssl cms -encrypt -binary -aes256 -outform DER -in errored.tfstate \
+            -out errored.tfstate.enc "$GITHUB_WORKSPACE/.github/state-recovery.crt"
+      - name: Keep the encrypted state
+        if: always() && steps.encrypt.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: errored-tfstate-${{ inputs.env }}
+          path: ${{ env.TF_WORKING_DIR }}/errored.tfstate.enc
+          retention-days: 7
+          overwrite: true   # for re-runs

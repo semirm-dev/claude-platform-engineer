@@ -1,0 +1,86 @@
+# The two jobs the rendered app.yaml leaves as a TODO. Paste them under its `jobs:`, make push
+# `needs: e2e`, and rename web.
+#
+# Also needed:
+#   - `paths-ignore: [gitops/**]` on both triggers. Without it, merging the prod PR builds a new
+#     image and opens the next prod PR.
+#   - Settings -> Actions -> General -> "Allow GitHub Actions to create and approve pull requests"
+#   - base/ and the overlays call the image `web`; overlays/dev and overlays/prod each pin a digest
+
+jobs:
+  # The image from build, on a throwaway kind cluster. No cloud, so it runs on pull requests too.
+  e2e:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-image
+          path: ${{ runner.temp }}
+      - run: docker load -i ${{ runner.temp }}/app.tar
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: ci
+      - run: kind load docker-image app:ci --name ci
+      # A bare kind cluster has only the built-in kinds: first apply the CRDs the overlay uses
+      - name: Deploy the kind overlay
+        working-directory: gitops/workloads/web/overlays/kind
+        run: |
+          kubectl create namespace web
+          kustomize edit set image web=app:ci
+          kubectl apply -k .
+          kubectl -n web rollout status deploy/web --timeout=120s
+      - name: Smoke test
+        run: |
+          kubectl -n web port-forward deploy/web 8080:8080 &
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://localhost:8080/readyz
+      - name: Dump state on failure
+        if: failure()
+        run: |
+          kubectl -n web get pods,events
+          kubectl -n web logs deploy/web --tail=100
+
+  # Writes the signed digest to Git. Argo CD does the deploy, so this job has no cluster access.
+  deliver:
+    needs: [push, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      DIGEST: ${{ needs.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      # Nothing to commit on a re-run, if an earlier attempt already pushed
+      - name: Deploy to dev
+        working-directory: gitops/workloads/web/overlays/dev
+        run: |
+          kustomize edit set image "web=${IMAGE}@${DIGEST}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet || git commit -am "chore(web): deploy ${DIGEST} to dev"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: Pin the same digest for prod
+        working-directory: gitops/workloads/web/overlays/prod
+        run: kustomize edit set image "web=${IMAGE}@${DIGEST}"
+      # One branch, so a newer build updates the open PR
+      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          base: main
+          branch: deploy/web-prod
+          add-paths: gitops/workloads/web/overlays/prod/**
+          commit-message: "chore(web): deploy ${{ env.DIGEST }} to prod"
+          title: "web: deploy ${{ github.sha }} to prod"
+          body: |
+            Image: `${{ env.IMAGE }}@${{ env.DIGEST }}`
+            Commit: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+            Scanned, tested on kind, signed. Merge it once dev is fine.
+          labels: deploy
