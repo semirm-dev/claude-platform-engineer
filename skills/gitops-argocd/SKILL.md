@@ -91,6 +91,7 @@ gitops/workloads/<app>/overlays/<env> hostname, replicas and the image digest of
 - `validationActions: [Deny]` from the start on a new namespace. If unsigned images already run there, start with `[Audit]`, and tell the user that `Audit` blocks nothing.
 - Give the reports controller `get, list, watch` on `pods/ephemeralcontainers` (`reportsController.rbac.clusterRole.extraResources`). Without it the policy never turns ready, and Argo CD shows it as Degraded.
 - Run three admission replicas with a PodDisruptionBudget in prod. The webhook fails closed, so one restarting pod would block every pod create.
+- **Not confirmed yet:** Kyverno accepting the keyless CycloneDX SBOM that our CI attests. A keyless signature and GitHub's own SBOM attestation passed; a key-signed CycloneDX one was refused. Check it on dev before you rely on it in prod.
 - Use it on the app namespaces only. Nobody signs the platform charts' images for us.
 
 ## When a sync is stuck
