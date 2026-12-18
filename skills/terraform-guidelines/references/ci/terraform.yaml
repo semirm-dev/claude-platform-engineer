@@ -7,7 +7,7 @@
 #   - remote state with locking, and .terraform.lock.hcl committed with linux_amd64 hashes
 #   - repo variables: AWS_TF_{PLAN,APPLY}_ROLE_{DEV,PROD}, the roles' ARNs
 #   - environments "dev" and "production", both deploying from main only; required reviewers on
-#     "production". Check your GitHub plan has them: without reviewers, prod applies by itself.
+#     "production". The plan job stops if they are missing.
 #   - trust policies on those roles, matched on the OIDC "sub" claim:
 #       plan (read-only + state read): repo:ORG/REPO:pull_request and repo:ORG/REPO:ref:refs/heads/main
 #       apply dev:                     repo:ORG/REPO:environment:dev, nothing else
@@ -23,16 +23,16 @@
 # ci/, which holds these roles, is applied by hand: the pipeline must not change its own access.
 name: terraform
 
+# No paths filter on pull requests: a required check that never starts blocks the merge
 on:
   pull_request:
     branches: [main]
-    paths: &paths
-      - envs/**
-      - modules/**
-      - .github/workflows/terraform*.yaml
   push:
     branches: [main]
-    paths: *paths
+    paths:
+      - envs/**
+      - modules/**
+      - .github/workflows/**
 
 permissions:
   contents: read
@@ -50,6 +50,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: write
+      actions: read
     with:
       env: dev
       environment: dev

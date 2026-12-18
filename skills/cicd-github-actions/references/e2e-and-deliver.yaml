@@ -2,9 +2,12 @@
 # `needs: e2e`, and rename web.
 #
 # Also needed:
-#   - `paths-ignore: [gitops/**]` on both triggers. Without it, merging the prod PR builds a new
-#     image and opens the next prod PR.
-#   - Settings -> Actions -> General -> "Allow GitHub Actions to create and approve pull requests"
+#   - `paths: [<app folder>/**, .github/workflows/**]` on the push trigger only. Without it, merging
+#     the prod PR builds a new image and opens the next prod PR. Not on pull_request: a required
+#     check that never starts blocks the merge.
+#   - a GitHub App on this repo (Contents and Pull requests: write) that may bypass the rule on main
+#   - an environment "deliver", usable from main only, with the secret DEPLOY_APP_PRIVATE_KEY, and
+#     the repo variable DEPLOY_APP_CLIENT_ID
 #   - base/ and the overlays call the image `web`; overlays/dev and overlays/prod each pin a digest
 
 jobs:
@@ -49,15 +52,22 @@ jobs:
     needs: [push, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
+    environment: deliver
     env:
       DIGEST: ${{ needs.push.outputs.digest }}
     steps:
+      # GITHUB_TOKEN can't write to a protected main, and a PR it opens starts no checks
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DEPLOY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          token: ${{ steps.app.outputs.token }}
       # Nothing to commit on a re-run, if an earlier attempt already pushed
       - name: Deploy to dev
         working-directory: gitops/workloads/web/overlays/dev
@@ -74,6 +84,7 @@ jobs:
       # One branch, so a newer build updates the open PR
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
+          token: ${{ steps.app.outputs.token }}
           base: main
           branch: deploy/web-prod
           add-paths: gitops/workloads/web/overlays/prod/**

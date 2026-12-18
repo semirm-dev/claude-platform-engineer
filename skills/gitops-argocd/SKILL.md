@@ -1,13 +1,13 @@
 ---
 name: gitops-argocd
-description: The user's rules for GitOps with Argo CD - repo layout with a folder per environment (or a branch per environment), app-of-apps, sync waves and the Application health check they need, AppProjects, promoting one image digest from dev to prod, gating prod on dev with PostSync tests and notifications, rolling back with git revert, and verifying image signatures at admission with Kyverno. Use this whenever the user works with Argo CD Applications, AppProjects or ApplicationSets, kustomize overlays per environment, promotion between clusters, a deploy stuck in OutOfSync/Progressing/Degraded, rollbacks, or Kyverno verifyImages policies.
+description: The user's rules for GitOps with Argo CD - repo layout with a folder per environment (or a branch per environment), app-of-apps, sync waves and the Application health check they need, AppProjects, promoting one image digest from dev to prod, gating prod on dev with PostSync tests and notifications, rolling back with git revert, and verifying image signatures at admission with Kyverno. Use this whenever the user works with Argo CD Applications, AppProjects or ApplicationSets, kustomize overlays per environment, promotion between clusters, a deploy stuck in OutOfSync/Progressing/Degraded, rollbacks, or Kyverno image signature policies.
 ---
 
 # GitOps with Argo CD
 
 Git says what runs; the cluster pulls it. A deploy is a commit, a rollback is a revert, and nobody runs `kubectl apply` on a shared cluster. `cicd-github-actions` covers how the digest gets into Git.
 
-**Not yet proven end to end on a real cluster.** Say so when you rely on it. Example: `references/verify-images.yaml`.
+**Tested on a local kind cluster** (Argo CD 3.6, Kyverno 1.20): waves, self-management, the signature check, PostSync tests, notifications and rollback. Not yet on a cloud cluster, so say so when you rely on it.
 
 ## Layout
 
@@ -41,7 +41,9 @@ gitops/workloads/<app>/overlays/<env> hostname, replicas and the image digest of
 ## Applications
 
 - Root has automated sync and **no** `resources-finalizer`: deleting it must not uninstall the platform. Children have the finalizer, so removing a template removes the tool.
+- Bootstrap by applying only the root Application and its AppProject. Applying everything at once ignores the waves.
 - `automated: { prune: true, selfHeal: true }` on everything, so a manual change on the cluster is put back.
+- `retry: { limit: 5, refresh: true }`. Without `refresh`, a failed sync keeps retrying the bad commit for about 5 minutes before Argo CD looks at your revert.
 - Render before pushing: `helm template gitops/apps -f gitops/apps/values-<env>.yaml`, and diff dev against prod.
 - **Waves:** `-1` Argo CD and AppProjects, `0` controllers with their CRDs, `1` config that uses those CRDs, `2` workloads. The value is a quoted string.
 - **Waves between Applications only wait with a health check.** Argo CD doesn't assess a child Application's health by default, so add this under `configs.cm` in its values, or wave 1 starts while wave 0 is still pulling images:
@@ -74,21 +76,21 @@ gitops/workloads/<app>/overlays/<env> hostname, replicas and the image digest of
 - **A person approves prod**, by merging. Require an approval on that PR if it's a team.
 - **Full e2e on dev:** a Job with `argocd.argoproj.io/hook: PostSync` in `overlays/dev` (not `base/`), with `hook-delete-policy: BeforeHookCreation`. It runs once dev is healthy; if it fails, the sync fails. By itself it doesn't stop prod.
 - **Optional gate, folders only:** the prod PR doesn't exist until dev passed. Argo CD Notifications in dev calls GitHub's `repository_dispatch` when the sync succeeded and the app is healthy (`oncePer` the synced revision), and a `promote` workflow opens the prod PR from the digest in `overlays/dev` **at that revision**, not at the tip of `main`. Then remove the prod PR from CI's `deliver`. It needs a GitHub token in dev that can write to the repo, so ask first. Treat the payload as untrusted: accept only a 40-character hex SHA that is on `main`.
-- **Roll back with `git revert`** of the deploy commit. With auto-sync on, Argo CD's own rollback is refused, and a manual `kubectl rollout undo` is healed away.
+- **Roll back with `git revert`** of the deploy commit. With auto-sync on, Argo CD's own rollback is refused, and a manual `kubectl rollout undo` is healed away. On branches, revert the revert before the next release, or promoting conflicts on the digest line.
 - A revert brings back the image, not the database. Check for migrations before you suggest it.
-- A revert to an image that no longer verifies is refused once Kyverno enforces, so keep the signatures in the registry as long as the images.
+- Kyverno refuses a revert to an image that no longer verifies, so keep the signatures in the registry as long as the images.
 
 ## Signature check at admission
 
-`references/verify-images.yaml` has both rules. You need both: `verifyImages` silently skips images that don't match its pattern.
+`references/verify-images.yaml`: in the app's namespace, every container, init and ephemeral container must be signed, and have an SBOM attested, by exactly our workflow on `main`.
 
-1. Every container, init and ephemeral container in the namespace comes from CI's registry.
-2. The image is signed, and has an SBOM attested, by exactly our workflow on `main`.
-
-- The subject is anchored (`^...$`) with dots escaped. `.*` accepts any workflow of any repo.
-- Kyverno needs its own read access to the registry, through the cloud's workload identity (Terraform, on the one repository). Without it every pod fails once you enforce.
-- **Start with `Audit`, switch to `Enforce`** when every running image verifies; `mutateDigest: true` is only allowed with `Enforce`. Tell the user which mode it's in: `Audit` blocks nothing.
-- Run three admission replicas with a PodDisruptionBudget. The webhook fails closed, so one restarting pod would block every pod create.
+- Use `ImageValidatingPolicy` (`policies.kyverno.io/v1`). `ClusterPolicy` with `verifyImages` is deprecated since Kyverno 1.20.
+- `matchImageReferences: "*"`, so an image from any other registry is refused instead of skipped.
+- The `subject` is the full workflow URL with `@refs/heads/main`, not a regex. `.*` accepts any workflow of any repo.
+- A private registry needs credentials for Kyverno too: the cloud's workload identity (Terraform, on the one repository), or a pull secret in its namespace.
+- `validationActions: [Deny]` from the start on a new namespace. If unsigned images already run there, start with `[Audit]`, and tell the user that `Audit` blocks nothing.
+- Give the reports controller `get, list, watch` on `pods/ephemeralcontainers` (`reportsController.rbac.clusterRole.extraResources`). Without it the policy never turns ready, and Argo CD shows it as Degraded.
+- Run three admission replicas with a PodDisruptionBudget in prod. The webhook fails closed, so one restarting pod would block every pod create.
 - Use it on the app namespaces only. Nobody signs the platform charts' images for us.
 
 ## When a sync is stuck
@@ -118,7 +120,8 @@ When reviewing GitOps code, flag:
 - a change that reaches prod without a person approving it, or a dev deploy that also changes prod
 - an image by tag, or a digest in `base/`
 - prod child apps following `main` in a branch setup
-- `Enforce` before Kyverno can read the registry; `Audit` described as protection; a signature subject that isn't anchored to one workflow on `main`; `verifyImages` without the registry rule
+- a signature check before Kyverno can read the registry; `Audit` described as protection; a subject that isn't one workflow on `main`; an image pattern that lets other registries through
+- `retry` without `refresh: true`
 - secrets in Git, sealed or not, when the project has a secret store
 - Applications in the `default` project, or projects with `*` repos, destinations or cluster kinds
 - waves without the Application health check; CRDs and their config in one wave

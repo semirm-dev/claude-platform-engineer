@@ -1,70 +1,47 @@
-# Only images our CI built and signed may run in `web`. Starts in Audit: it reports, it blocks nothing.
-# Change: the registry (5 times), acme/app and the workflow file (twice), and `providers`
-# to google, amazon or azure. Kyverno needs read access to that registry.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# Kyverno 1.20 or newer. Rename web and acme/web.
+# In the namespace web, only images that our CI signed on main may run.
+# Anything else is refused, whatever registry it comes from.
+#
+# Private package? Put a pull secret named ghcr in the namespace kyverno and add:
+#   credentials:
+#     secrets: [ghcr]
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
-  name: verify-web-images
-  annotations:
-    argocd.argoproj.io/sync-wave: "2"
+  name: web-images
 spec:
-  webhookTimeoutSeconds: 30 # it calls the registry and Rekor; 10 is too short with a cold cache
-  rules:
-    # verifyImages skips any image it does not match, so this pins web to the CI registry
-    - name: only-ci-registry
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              namespaces: [web]
-      validate:
-        # Audit until every running image verifies, then Enforce
-        failureAction: Audit
-        message: "Images in web must come from europe-west1-docker.pkg.dev/acme-ops/apps/."
-        pattern:
-          spec:
-            =(initContainers):
-              - image: "europe-west1-docker.pkg.dev/acme-ops/apps/*"
-            =(ephemeralContainers):
-              - image: "europe-west1-docker.pkg.dev/acme-ops/apps/*"
-            containers:
-              - image: "europe-west1-docker.pkg.dev/acme-ops/apps/*"
-    - name: signed-by-ci
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              namespaces: [web]
-      verifyImages:
-        - imageReferences:
-            - "europe-west1-docker.pkg.dev/acme-ops/apps/*"
-          # Audit until every running image verifies, then Enforce
-          failureAction: Audit
-          # Kyverno refuses mutateDigest: true on Audit. Turn it on with Enforce.
-          mutateDigest: false
-          verifyDigest: true
-          required: true
-          imageRegistryCredentials:
-            providers: [google]
-          attestors:
-            - entries:
-                - keyless:
-                    issuer: "https://token.actions.githubusercontent.com"
-                    subjectRegExp: '^https://github\.com/acme/app/\.github/workflows/app\.yaml@refs/heads/main$'
-                    rekor:
-                      url: https://rekor.sigstore.dev
-          attestations:
-            # Pushed by `cosign attest --type cyclonedx`
-            - type: https://cyclonedx.org/bom
-              attestors:
-                - entries:
-                    - keyless:
-                        issuer: "https://token.actions.githubusercontent.com"
-                        subjectRegExp: '^https://github\.com/acme/app/\.github/workflows/app\.yaml@refs/heads/main$'
-                        rekor:
-                          url: https://rekor.sigstore.dev
-              conditions:
-                - all:
-                    - key: "{{ bomFormat }}"
-                      operator: Equals
-                      value: CycloneDX
+  validationActions: [Deny]
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30 # it asks the registry and Sigstore
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: web }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  matchImageReferences:
+    - glob: "*"
+  attestors:
+    - name: ci
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subject: https://github.com/acme/web/.github/workflows/ci.yaml@refs/heads/main
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: sbom
+      intoto:
+        type: https://cyclonedx.org/bom
+  variables:
+    - name: all
+      expression: images.containers + images.initContainers + images.ephemeralContainers
+  validations:
+    - expression: variables.all.map(i, verifyImageSignatures(i, [attestors.ci])).all(n, n > 0)
+      message: this image was not signed by our CI
+    - expression: variables.all.map(i, verifyAttestationSignatures(i, attestations.sbom, [attestors.ci])).all(n, n > 0)
+      message: this image has no SBOM from our CI

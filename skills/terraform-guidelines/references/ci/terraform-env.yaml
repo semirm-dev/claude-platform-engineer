@@ -22,7 +22,7 @@ permissions:
 
 env:
   TF_WORKING_DIR: envs/${{ inputs.env }}
-  TF_VERSION: "1.11.4"
+  TF_VERSION: "1.17.3"
   TF_IN_AUTOMATION: "true"
   AWS_REGION: eu-central-1
 
@@ -37,6 +37,7 @@ jobs:
       contents: read
       id-token: write        # AWS OIDC
       pull-requests: write   # plan comment
+      actions: read          # the reviewer check
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
     # An explicit bash turns on pipefail, so `| tee` can't hide a failed plan
@@ -49,6 +50,24 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # GitHub doesn't hold a job for an environment that has no reviewers, so stop here instead
+      - name: Production must have a reviewer
+        if: inputs.environment == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/environments/production" \
+            --jq 'any(.protection_rules[]; .type == "required_reviewers")' | grep -qx true; then
+            echo "::error::The environment production has no required reviewers"
+            exit 1
+          fi
+      - name: Scan for unsafe settings
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
       - name: Install Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
@@ -57,7 +76,7 @@ jobs:
       - name: Check formatting
         run: terraform fmt -check -recursive -diff "$GITHUB_WORKSPACE"
       - name: Log in to AWS (plan role)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ inputs.plan_role }}
           aws-region: ${{ env.AWS_REGION }}
@@ -168,9 +187,10 @@ jobs:
           name: tfplan-${{ inputs.env }}
           path: ${{ env.TF_WORKING_DIR }}
       - name: Log in to AWS (apply role)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ inputs.apply_role }}
+          role-duration-seconds: 5400 # as long as the job may run
           aws-region: ${{ env.AWS_REGION }}
       - name: Init
         run: terraform init -input=false -lockfile=readonly
@@ -182,9 +202,10 @@ jobs:
       # forgets what this run created. Log in again, as expired credentials may be the cause.
       - name: Log in again to save the state
         if: always() && hashFiles(format('envs/{0}/errored.tfstate', inputs.env)) != ''
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ inputs.apply_role }}
+          role-duration-seconds: 5400 # as long as the job may run
           aws-region: ${{ env.AWS_REGION }}
       - name: Retry the state upload
         id: retry
@@ -197,7 +218,7 @@ jobs:
           done
           exit 1
 
-      # Last resort, recover by hand: "When an apply goes wrong" in terraform-guidelines.
+      # Last resort, recover by hand: decrypt it with state-recovery.key, then `terraform state push`.
       # State holds secrets and anyone who can read the repo can download artifacts, so encrypt it.
       - name: Encrypt the unsaved state
         id: encrypt
