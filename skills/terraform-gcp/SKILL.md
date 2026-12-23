@@ -1,6 +1,6 @@
 ---
 name: terraform-gcp
-description: The user's rules for Terraform on Google Cloud - private GKE with the DNS endpoint and Dataplane V2, a minimal node service account, Workload Identity for pods, Secrets encrypted with a Cloud KMS key in its own root, VPC-native ranges, Cloud NAT and logged deny-all firewall, Cloud SQL on private IP, Shared VPC, keyless GitHub Actions through Workload Identity Federation, and testing against the floci emulator. Use this whenever the code has google_* resources or the task involves GKE, GCP IAM, Cloud SQL, Cloud KMS, Artifact Registry, Workload Identity (Federation) or a GCP project layout.
+description: The user's rules for Terraform on Google Cloud - private GKE with the DNS endpoint and Dataplane V2, a minimal node service account, Workload Identity for pods, Secrets encrypted with a Cloud KMS key in its own root, VPC-native ranges, Cloud NAT and logged deny-all firewall, Cloud SQL on private IP, Shared VPC, Spot nodes, budgets, Postgres or MySQL in the cluster (CloudNativePG, MOCO), keyless GitHub Actions through Workload Identity Federation, and testing against the floci emulator. Use this whenever the code has google_* resources or the task involves GKE, GCP IAM, Cloud SQL, Cloud KMS, Artifact Registry, Workload Identity (Federation) or a GCP project layout.
 ---
 
 # Terraform on GCP
@@ -8,6 +8,7 @@ description: The user's rules for Terraform on Google Cloud - private GKE with t
 Proven on real GKE. Working code:
 - `references/rendered/`: a full two-env plan (dev, prod with HA, Cloud SQL Postgres, HTTPS), validated. Start at `envs/prod/main.tf`, then `modules/platform/cluster.tf`. `STEPS.md` has the bootstrap and the "Before you go live" list.
 - `references/rendered/ci/main.tf` + `.github/workflows/app.yaml`: keyless GitHub Actions pushing to the `apps` repo made at bootstrap. Use this one by default.
+- `references/options/`: what to add for CloudNativePG, MOCO, a Shared VPC or budgets.
 - `references/ci-identity/main.tf`: the same trust, for a shared root that also creates the Artifact Registry repo in Terraform.
 
 ## Projects and bootstrap
@@ -15,6 +16,7 @@ Proven on real GKE. Working code:
 - One project per env (`<prefix>-<env>`) plus `<prefix>-ops` for state and images. Created with `gcloud`, not Terraform, along with the versioned state bucket (`--uniform-bucket-level-access --public-access-prevention`).
 - One Artifact Registry repo `apps` in ops serves every env, so prod runs the exact image stg tested.
 - A new project's `default` VPC lets SSH/RDP in from anywhere: delete its firewall rules and the network before building. With an org, set `compute.skipDefaultNetworkCreation` and `compute.vmExternalIpAccess` (deny).
+- Budgets in their own `billing/` root (`references/options/billing/`): they sit on the billing account, so only whoever applies that root needs `roles/billing.costsManager`. The provider needs `user_project_override` and a `billing_project`.
 - APIs in the module via `google_project_service` with `for_each` and `disable_on_destroy = false`; every resource that uses one `depends_on` it.
 
 ## Network
@@ -24,7 +26,15 @@ Proven on real GKE. Working code:
 - NAT IPs are `google_compute_address` with `prevent_destroy` (partners allowlist them); 2+ in prod.
 - GCP's implicit deny logs nothing: add a deny-all ingress at priority `65534` with `log_config`, and subnet flow logs sampled at 10% (more while investigating; billed per GB).
 - Private services access range + `google_service_networking_connection` for Cloud SQL on private IP.
-- Shared VPC: networks in `<prefix>-net`, env projects attach as service projects; applied as its own root before the envs.
+- **Private clusters only let the control plane reach nodes on 443 and 10250.** A webhook on another port (CNPG and MOCO use 9443, also Kyverno, Istio) times out until a firewall rule allows it. `references/options/cnpg/STEPS.md` has the commands.
+
+### Shared VPC (only when asked)
+
+Files: `references/options/shared-vpc/`. Needs a GCP organization, and `roles/compute.xpnAdmin` on it for whoever applies. Networks live in `<prefix>-net`, env projects attach as service projects, and `network/` is applied before the envs.
+
+- The env project's GKE agent and Google APIs agent get `compute.networkUser` on **their subnet**. On the host project the GKE agent also gets `container.hostServiceAgentUser` and `compute.securityAdmin`, for its firewall rules.
+- Those agents exist only once the APIs are on in the env project. If the first apply says a service account "does not exist", apply again.
+- Firewall rules, webhooks included, go in the host project.
 
 ## GKE cluster
 
@@ -35,6 +45,7 @@ Everything here is in `references/rendered/modules/platform/cluster.tf`:
 - `release_channel`: `STABLE` for prod, `REGULAR` otherwise. `maintenance_policy` window: prod on weekends, others Tue/Wed.
 - `workload_identity_config.workload_pool = "<project>.svc.id.goog"`; node pool `workload_metadata_config.mode = "GKE_METADATA"` so pods never see node credentials.
 - `gateway_api_config.channel = "CHANNEL_STANDARD"`; a `google_compute_ssl_policy` with `min_tls_version = "TLS_1_2"` (GCP's default still allows 1.0).
+- **Spot:** `spot = true` plus the taint `cloud.google.com/gke-spot=true:NO_SCHEDULE` (GKE only adds the label), and the on-demand `system` pool (see `terraform-guidelines`).
 - Changing `location` replaces the cluster. Zonal for dev (no management fee for one zonal cluster per billing account), regional with HA.
 
 ## Identities
@@ -64,6 +75,17 @@ Everything here is in `references/rendered/modules/platform/cluster.tf`:
 - `deletion_protection = true` (Terraform) **and** `settings.deletion_protection_enabled = true` (API, also blocks console/gcloud).
 - Backups + PITR; retention 30 days in prod. HA (`availability_type = "REGIONAL"`) with the `ha` flag. Maintenance window Sunday 03:00.
 - Apps connect with the Cloud SQL Auth Proxy and Workload Identity or IAM DB auth. No passwords in manifests.
+- **MySQL:** `binary_log_enabled = true` instead of `point_in_time_recovery_enabled`; `REGIONAL` needs it. Set `edition = "ENTERPRISE"` for both engines: Enterprise Plus rejects `db-custom` tiers.
+- **In the cluster instead:** `references/options/{cnpg,moco}/`. These operators use a Google service account bound with `roles/iam.workloadIdentityUser`, not the direct `principal://` grant.
+
+## HTTPS entrypoint
+
+- A static IP with `prevent_destroy`, a Certificate Manager certificate with DNS authorization, and a certificate map. The Gateway names the map and the IP, a `GCPGatewayPolicy` attaches the SSL policy.
+- Only namespaces labelled `public-gateway=allowed` can attach routes to the public Gateway. The label is a review step: whatever is in that namespace can be published.
+
+## Teardown
+
+Delete the Gateway first and wait until its forwarding rules are gone, because Terraform doesn't know its load balancer. Then turn off the deletion protections (Cloud SQL has two), apply, destroy. Leave `kms/<env>` alone.
 
 ## Testing on floci
 
@@ -78,5 +100,6 @@ floci-gcp emulates the GCP APIs locally and starts a real k3s for each GKE clust
 - WIF provider without `attribute_condition`, or one missing `job_workflow_ref`; `artifactregistry.writer` on the project
 - Cloud SQL with a public IP or without both deletion protections
 - `disable_on_destroy` not false on `google_project_service`; resources not `depends_on` their API
+- Spot pools without the taint; a webhook on 9443 without its firewall rule
 - no logged deny-all firewall rule; NAT/ingress IPs without `prevent_destroy`
 - secondary ranges or `location` changed on an existing cluster (forces replacement)

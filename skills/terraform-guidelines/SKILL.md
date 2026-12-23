@@ -7,20 +7,22 @@ description: The user's Terraform guidelines for any cloud - repo layout (one sh
 
 Infrastructure code is judged by what the next `apply` does on a fresh env and on a live one. Most damage comes from a destroy or replace nobody expected, a grant on the whole project, or a resource that races the API or IAM grant it needs. Write so `plan` is boring.
 
-Validated examples for each cloud live in `~/.claude/skills/terraform-{gcp,aws,azure}/references/rendered/`. The layout below is exactly what they use.
+Validated examples for each cloud live in `~/.claude/skills/terraform-{gcp,aws,azure}/references/rendered/`, in the layout below. `references/options/` next to it has the files to add for a database in the cluster (`cnpg/`, `moco/`), a Shared VPC, or GCP budgets.
 
 ## Layout: one module, thin roots
 
 ```
 modules/platform/        one module for all envs, one file per thing: network.tf, cluster.tf, database.tf, ingress.tf, backups.tf
 envs/<env>/main.tf       backend, provider, default labels, and the module call with that env's sizes and CIDR. Nothing else.
+network/main.tf          Shared VPC only: every env's network, in its own project/account, applied before the envs
+billing/main.tf          GCP only: budgets, which need rights on the billing account
 kms/<env>/main.tf        keys that must survive a destroy of the env (GCP key rings can never be deleted)
 ci/main.tf               what lets GitHub Actions push images: OIDC trust and an identity with push on the registry only
-shared/ or network/      what else several envs use or must outlive a cluster: image registry, Shared VPC, backups
+shared/                  what else several envs use or must outlive a cluster: image registry
 ```
 
 - **Envs differ only in values,** never in code. `dev` and `prod` call the same module; `ha`, `prod`, sizes and CIDR are inputs.
-- **A separate root for anything that must outlive the env.** If `terraform destroy` of an env would delete the images, the backups, the CI identity or a key you can't recreate, it lives in its own root.
+- **A separate root for anything that must outlive the env.** If `terraform destroy` of an env would delete the images, the CI identity or a key you can't recreate, it lives in its own root. Database backups can stay in the env's root if a destroy can't take them: a bucket without `force_destroy` refuses to go while it holds backups, a storage account needs `prevent_destroy`.
 - **One state per env otherwise.** Network, cluster and database in one root means one apply and no values passed between states. Split only for a reason (another team owns it, slow plans). Start with the database when you do: move it with `removed { lifecycle { destroy = false } }` in the old root and `import` blocks in the new one, and apply only if the plan imports all and destroys nothing.
 - **Shared module blast radius:** a change to `modules/platform` hits every env at its next apply. Once live, pin envs to a tag (`source = "git::...//modules/platform?ref=v1.2.0"`) and promote dev → prod.
 - **One file per thing** in the module, not `main.tf` with everything. `main.tf` holds APIs/providers-level setup, `variables.tf` and `outputs.tf` the interface.
@@ -53,6 +55,27 @@ Terraform orders resources by references. It cannot see that a resource needs an
 - Static IPs, NAT IPs others allowlisted, buckets with user data: `lifecycle { prevent_destroy = true }` or `force_destroy = false` plus versioning/soft delete.
 - APIs: `disable_on_destroy = false`, so destroying one root can't switch off a service another root uses.
 - **Know what forces replacement** before changing it: cluster location/zone, subnet and secondary ranges, DB instance names, KMS key names, and most `name` attributes. If `plan` says `must be replaced` on something stateful, stop and tell the user.
+
+## Spot nodes
+
+- For envs that can lose a node at short notice, never prod. Run 2+ replicas with a PodDisruptionBudget.
+- **Taint the Spot nodes and keep on-demand system nodes next to them,** one per zone, for DNS, add-ons and operators. Otherwise one reclaim takes DNS down with the apps.
+- App pods then need the toleration, which differs per cloud. It does nothing without Spot, so keep it in the manifests of every env. When you turn Spot on for a running env, add the toleration first, or the apps pile up on the system nodes.
+
+## Databases in the cluster
+
+Default to the cloud's managed database. Use CloudNativePG (Postgres) or MOCO (MySQL) when the user asks for it: failover is automatic, but major upgrades, restores and monitoring become their job. Copy from `references/options/{cnpg,moco}/` in the cloud's skill: `backups.tf`, `db-nodes.tf`, the prod manifest, and `STEPS.md` with install, verify and go-live. Then add the `db_machine_type` variable, and take out the managed database's file, subnet and outputs.
+
+- **Its own tainted, on-demand nodes** (`dedicated=postgres|mysql:NoSchedule`), one per zone, and one instance per zone with HA through a required anti-affinity.
+- **StorageClass:** SSD, `reclaimPolicy: Retain`, `WaitForFirstConsumer`, `allowVolumeExpansion`.
+- **Backups go to a bucket through the pod's identity,** daily plus WAL (CNPG) or binlogs (MOCO), kept 30 days in prod and 7 elsewhere. CNPG prunes its own, so its identity can delete: keep deleted objects restorable for 30 days. MOCO never prunes, so the bucket expires them.
+- **NetworkPolicy:** deny all ingress in `db`, then allow the instances, the operator and the app namespaces.
+- cert-manager goes in before the operator. Pin the chart versions.
+- Not done until a first backup is in the bucket and a restore into a scratch namespace worked.
+
+## Budgets
+
+A monthly budget per env, with emails at 50%, 90% and 100%. It only warns, it stops nothing. If the user gave no amount, leave it off and say so.
 
 ## Identity: keyless and least privilege
 
@@ -105,13 +128,15 @@ Never `apply`, `destroy`, `import`, `state rm/mv/push` or `force-unlock` unless 
 When reviewing Terraform, flag:
 - a destroy or replace of something stateful (DB, cluster, bucket, key, static IP), or an attribute change that forces one
 - grants on the project/account/subscription where one resource would do; `*` resources in IAM policies; nodes with more than pull + logs
+- Spot nodes without a taint or without on-demand system nodes; Spot in prod
+- an in-cluster database on app nodes, without off-cluster backups, or with `reclaimPolicy: Delete`
 - app namespaces without the `baseline` Pod Security label; access given to single people instead of groups
 - long-lived keys or secrets (JSON keys, access keys, client secrets, passwords in variables or manifests)
 - federation trust without a repo/branch/workflow condition, or on a `sub` format the repo doesn't send
 - CI where a PR can reach the apply identity, where apply doesn't use the approved plan, or where prod can apply before dev or without a person
 - resources using an API or IAM grant they don't `depends_on`
 - stateful resources without deletion protection; APIs with `disable_on_destroy` left true
-- things that must outlive the env (keys, registry, CI identity, backups) in the env's root
+- things that must outlive the env (keys, registry, CI identity) in the env's root, or backups there that a destroy would delete
 - env roots with logic or resources of their own; envs that differ in code, not values
 - unpinned providers, missing `required_version`, local state, unversioned state bucket
 - resources without the default labels/tags, names not starting with the env

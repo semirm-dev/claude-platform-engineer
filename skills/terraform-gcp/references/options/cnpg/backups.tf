@@ -1,0 +1,42 @@
+# Base backups + WAL archive, written by the Barman Cloud plugin. Retention is set in the
+# ObjectStore (k8s/<env>/postgres.yaml), not with bucket lifecycle rules.
+resource "google_storage_bucket" "pg_backups" {
+  name                        = "${var.project_id}-pg-backups"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  # The backup identity can delete objects (barman prunes old backups), so a compromised
+  # Postgres pod could too. Deleted objects stay restorable for 30 days.
+  soft_delete_policy {
+    retention_duration_seconds = 2592000
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_service_account" "pg_backup" {
+  account_id   = "${var.env}-pg-backup"
+  display_name = "CloudNativePG backups (${var.env})"
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_storage_bucket_iam_member" "pg_backup" {
+  for_each = toset([
+    "roles/storage.objectAdmin",
+    "roles/storage.legacyBucketReader", # barman-cloud checks the bucket before writing
+  ])
+  bucket = google_storage_bucket.pg_backups.name
+  role   = each.value
+  member = "serviceAccount:${google_service_account.pg_backup.email}"
+}
+
+# Lets the Kubernetes service account CNPG creates for Cluster "pg" in namespace "db" act as pg_backup.
+resource "google_service_account_iam_member" "pg_backup_workload_identity" {
+  service_account_id = google_service_account.pg_backup.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[db/pg]"
+
+  depends_on = [google_container_cluster.gke] # the identity pool exists once the cluster does
+}

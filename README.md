@@ -16,7 +16,7 @@ skills/ci-github-actions/     app pipeline: test, build once, scan, sign, delive
 skills/gitops-argocd/         Argo CD layout, dev to prod promotion, rollback, signature checks   (tested on kind, not on a cloud cluster)
 ```
 
-Each cloud skill has a `SKILL.md` and, in `references/rendered/`, a complete example: a dev and a prod env for a made-up company, `acme`. Both have managed Postgres and HTTPS, prod is HA, and GitHub Actions pushes images from `acme/app`. Copy from it and change the names. Every example passes `terraform fmt` and `terraform validate`.
+Each cloud skill has a `SKILL.md` and, in `references/rendered/`, a complete example: a dev and a prod env for a made-up company, `acme`. Both have managed Postgres and HTTPS, prod is HA, and GitHub Actions pushes images from `acme/app`. Copy from it and change the names. `references/options/` holds the files to add for Postgres or MySQL inside the cluster (CloudNativePG, MOCO), a Shared VPC (AWS and GCP) and budgets on GCP. Every example passes `terraform fmt` and `terraform validate`.
 
 ## Install
 

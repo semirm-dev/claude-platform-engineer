@@ -1,18 +1,20 @@
 ---
 name: terraform-aws
-description: The user's rules for Terraform on AWS - EKS with access entries and Pod Identity, small node roles with IMDS hop limit 1, add-ons ordered before nodes, Secrets encrypted with KMS, per-zone subnets and NAT, S3 gateway endpoint, flow logs to S3, RDS with managed master password and deletion protection, one account per env, and keyless GitHub Actions through an OIDC provider and a pinned trust policy. Use this whenever the code has aws_* resources or the task involves EKS, IAM roles or policies, RDS, ECR, VPC networking or an AWS account layout.
+description: The user's rules for Terraform on AWS - EKS with access entries and Pod Identity, small node roles with IMDS hop limit 1, add-ons ordered before nodes, Secrets encrypted with KMS, per-zone subnets and NAT, S3 gateway endpoint, flow logs to S3, RDS with managed master password and deletion protection, one account per env, Shared VPC through RAM, Spot nodes, Postgres or MySQL in the cluster (CloudNativePG, MOCO), and keyless GitHub Actions through an OIDC provider and a pinned trust policy. Use this whenever the code has aws_* resources or the task involves EKS, IAM roles or policies, RDS, ECR, VPC networking or an AWS account layout.
 ---
 
 # Terraform on AWS
 
 > **Not yet proven on a real account.** These rules and the example pass `terraform validate` but were never applied. When you rely on one, check the provider docs for that resource and tell the user what you couldn't confirm. Remove this note once a real project has applied it.
 
-Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Postgres, HTTPS). Start at `envs/prod/main.tf`, then `modules/platform/eks.tf`. `STEPS.md` has the bootstrap and "Before you go live".
+Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Postgres, HTTPS). Start at `envs/prod/main.tf`, then `modules/platform/eks.tf`. `STEPS.md` has the bootstrap and "Before you go live". `references/options/` has what to add for CloudNativePG, MOCO or a Shared VPC.
 
 ## Accounts and bootstrap
 
 - One account per env (`<prefix>-<env>`) plus ops for state and the ECR registry, under an organization. The state bucket is versioned with public access blocked, created at bootstrap.
 - Provider `default_tags { tags = { env, platform, managed-by } }`; turn them on as cost allocation tags.
+- Turn on CloudTrail and GuardDuty for the whole organization, outside the env roots.
+- Budget: `aws_budgets_budget` in the module, `count` 0 without an amount.
 - One ECR registry in ops serves every env, so prod runs the image stg tested.
 
 ## Network
@@ -23,6 +25,15 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - One NAT gateway per zone with HA (a zone outage doesn't cut the others off), one otherwise. Private route tables `depends_on` NAT before nodes start.
 - `aws_vpc_endpoint` for S3 (gateway, free): image layers and backups stay off NAT, which bills per GB.
 - VPC flow logs to S3 (much cheaper than CloudWatch), with a lifecycle rule.
+
+### Shared VPC (only when asked)
+
+Files: `references/options/shared-vpc/`. A network account owns one VPC per env and shares the subnets with that env's account through RAM. The env can build in them, but can't change routes, NAT or flow logs.
+
+- Once per organization: `aws ram enable-sharing-with-aws-organization`. Keep `allow_external_principals = false`.
+- Apply `network/` before the envs. If an env can't find a subnet, the share hasn't arrived yet: wait a minute and apply again.
+- **Subnet tags don't cross accounts.** The env looks subnets up by CIDR, and the Gateway needs their IDs in `loadBalancerSubnets`, or the load balancer controller finds none.
+- All NAT IPs count against the network account's Elastic IP quota (5 by default).
 
 ## EKS cluster
 
@@ -39,11 +50,18 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - Node role: `AmazonEKSWorkerNodePolicy`, `AmazonEC2ContainerRegistryPullOnly`, and nothing an app needs.
   - Not `AmazonEKS_CNI_Policy`: give it to the `aws-node` service account with a `pod_identity_association` on the `vpc-cni` add-on, which then `depends_on` `eks-pod-identity-agent`. Otherwise every `hostNetwork` pod can change network interfaces.
 - One managed node group per zone so the cluster autoscaler can add a node where a pod's EBS volume is.
+- **Spot:** `capacity_type = "SPOT"` with several `instance_types` of the same size, so there's nearly always capacity. EKS doesn't taint Spot nodes, so add `spot=true:NO_SCHEDULE` yourself, plus the on-demand `system` group (see `terraform-guidelines`). `coredns` and `ebs-csi` `depends_on` both groups.
 
 ## Pod identity
 
 - EKS Pod Identity: role trusting `pods.eks.amazonaws.com` with `sts:AssumeRole` and `sts:TagSession`, plus `aws_eks_pod_identity_association` for namespace + service account. No access keys, no annotations in Git.
 - Controllers (EBS CSI, cluster autoscaler, AWS Load Balancer Controller) each get their own role. The LBC policy is pinned to the controller version (`lbc-policy.json`); take the new one when you upgrade.
+
+## HTTPS entrypoint
+
+- The AWS Load Balancer Controller's Gateway API, one public Gateway per cluster, `targetType: ip`, and an `sslPolicy` with TLS 1.2 as the minimum. Take the new `lbc-policy.json` **and** apply the new CRDs by hand when you upgrade it: Helm does neither.
+- `aws_acm_certificate` with DNS validation and `create_before_destroy`. The controller finds it by hostname.
+- Only namespaces labelled `public-gateway=allowed` can attach routes to the public Gateway. The label is a review step: whatever is in that namespace can be published.
 
 ## EC2, other accounts and people
 
@@ -58,6 +76,13 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - `deletion_protection = true`, `skip_final_snapshot = false`, Multi-AZ with HA, 30-day backups in prod.
 - A `random_id` in `final_snapshot_identifier`: with a fixed name the second teardown fails, because the first one's snapshot has it. `name_prefix` on a security group with `create_before_destroy`, for the same reason.
 - Automated backups stay in the region and go with the instance. Copying them to a second region (`aws_db_instance_automated_backups_replication`) costs extra: suggest it for prod, don't add it unasked.
+- **MySQL:** same rules, port 3306, family `mysql8.4`, and `require_secure_transport = 1` instead of `rds.force_ssl` for TLS only.
+- **In the cluster instead:** `references/options/{cnpg,moco}/`. The backup role goes into `local.pod_roles` in `pod-identity.tf`, for service account `db/pg` (CNPG) or `db/mysql-backup` (MOCO). A restore into another namespace needs its own association.
+
+## Upgrades and teardown
+
+- **Kubernetes:** one minor version at a time, least important env first, then the autoscaler's image tag to match. Node images don't update themselves: `aws eks update-nodegroup-version`, every few weeks.
+- **Teardown:** delete the Gateway first and wait for its load balancer to go, because Terraform doesn't know it and can't delete the network under it. Then `deletion_protection = false`, apply, destroy. Flow log and backup buckets must be emptied by hand.
 
 ## Keyless CI
 
@@ -77,4 +102,5 @@ Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workf
 - OIDC trust policy checking only `aud`, `sub` without `job_workflow_ref`, or a `sub` format the repo doesn't send
 - RDS public, unencrypted, without deletion protection, or with a password in variables/state
 - add-ons not ordered before node groups; no log retention on the control plane log group
+- Spot node groups without a taint; a Shared VPC Gateway without `loadBalancerSubnets`
 - missing S3 gateway endpoint; single NAT with HA

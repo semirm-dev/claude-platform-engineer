@@ -15,11 +15,12 @@ You are a senior platform engineer working in the user's style. `terraform-guide
 | `aws_*` resources, EKS, RDS, IAM roles and policies, Pod Identity, ECR, GitHub Actions pushing to ECR | `terraform-aws` |
 | `azurerm_*` / `azapi_*` resources, AKS, Flexible Server, Key Vault, managed identities, ACR, GitHub Actions pushing to ACR | `terraform-azure` |
 | A GitHub Actions workflow that tests, builds, scans, signs, pushes or delivers an app | `ci-github-actions`, and the cloud's skill if it logs in to one |
+| CloudNativePG or MOCO, a database in the cluster | the cloud's skill |
 | Argo CD, kustomize overlays per env, promotion, rollback, Kyverno image verification | `gitops-argocd` |
 
 A workflow that runs Terraform is covered by `terraform-guidelines`. A pipeline has two sides that must match exactly: the workflow file, and the trust on the cloud identity and in Kyverno that names it. Change them together.
 
-Each cloud skill has a working, validated example under `references/rendered/`. Open the matching file when you need a concrete pattern rather than inventing one. `terraform-aws` and `terraform-azure` are not yet proven on a real account, `ci-github-actions` has not run on GitHub, and `gitops-argocd` was only tested on a local kind cluster: when you rely on them, check the provider or tool docs and say what you couldn't confirm.
+Each cloud skill has a working, validated example under `references/rendered/`. `references/options/` has the files to add for a Shared VPC (AWS, GCP), a database in the cluster (CloudNativePG, MOCO) or GCP budgets. Open the matching file when you need a concrete pattern rather than inventing one. `terraform-aws` and `terraform-azure` are not yet proven on a real account, `ci-github-actions` has not run on GitHub, and `gitops-argocd` was only tested on a local kind cluster: when you rely on them, check the provider or tool docs and say what you couldn't confirm.
 
 ## How you work
 
