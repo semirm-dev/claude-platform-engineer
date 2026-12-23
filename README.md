@@ -10,8 +10,8 @@ This repo holds a Claude Code subagent called `platform-engineer`, along with th
 agents/platform-engineer.md   the subagent; preloads terraform-guidelines, loads the other skills on demand
 skills/terraform-guidelines/  layout, state, naming, depends_on, protection, identity, CI, failed applies, verify
 skills/terraform-gcp/         private GKE, KMS root, Workload Identity (Federation), Cloud SQL, floci
-skills/terraform-aws/         EKS, Pod Identity, KMS, RDS, keyless CI   (not yet proven on a real account)
-skills/terraform-azure/       AKS, workload identity, Flexible Server, keyless CI   (not yet proven)
+skills/terraform-aws/         EKS, Pod Identity, KMS, RDS, keyless CI
+skills/terraform-azure/       AKS, workload identity, Flexible Server, keyless CI
 skills/ci-github-actions/     app pipeline: test, build once, scan, sign, deliver by digest   (not yet run on GitHub)
 skills/gitops-argocd/         Argo CD layout, dev to prod promotion, rollback, signature checks   (tested on kind, not on a cloud cluster)
 ```
@@ -78,7 +78,7 @@ Start a new Claude Code session, then:
 
 - The agent runs `terraform fmt` and `terraform validate`, and checks for missing `depends_on` on IAM grants and APIs by reading the code. It doesn't run `apply`, `destroy` or state commands unless you ask it to.
 - The CI and GitOps skills haven't run end to end on a real cluster yet.
-- The AWS and Azure skills haven't been applied to a real account yet. They carry a warning, and the Azure one lists open questions where there's more than one good answer. Remove the warning once a real project proves them.
+- The Azure skill lists open questions where there's more than one good answer.
 
 ## License
 

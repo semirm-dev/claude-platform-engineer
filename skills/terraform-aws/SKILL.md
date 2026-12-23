@@ -5,8 +5,6 @@ description: The user's rules for Terraform on AWS - EKS with access entries and
 
 # Terraform on AWS
 
-> **Not yet proven on a real account.** These rules and the example pass `terraform validate` but were never applied. When you rely on one, check the provider docs for that resource and tell the user what you couldn't confirm. Remove this note once a real project has applied it.
-
 Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Postgres, HTTPS). Start at `envs/prod/main.tf`, then `modules/platform/eks.tf`. `STEPS.md` has the bootstrap and "Before you go live". `references/options/` has what to add for CloudNativePG, MOCO or a Shared VPC.
 
 ## Accounts and bootstrap

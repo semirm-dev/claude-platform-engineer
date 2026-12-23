@@ -5,8 +5,6 @@ description: The user's rules for Terraform on Azure - AKS with Azure CNI overla
 
 # Terraform on Azure
 
-> **Not yet proven on a real subscription.** These rules and the example pass `terraform validate` but were never applied. When you rely on one, check the provider docs for that resource and tell the user what you couldn't confirm. Remove this note once a real project has applied it.
-
 Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexible Server Postgres, HTTPS). Start at `envs/prod/main.tf`, then `modules/platform/aks.tf`. `STEPS.md` has the bootstrap and "Before you go live". `references/options/` has what to add for CloudNativePG or MOCO.
 
 ## Subscriptions and provider
