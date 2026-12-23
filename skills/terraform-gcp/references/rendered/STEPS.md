@@ -58,7 +58,7 @@ gcloud auth login
 gcloud auth application-default login
 ```
 
-Project IDs and bucket names are global, so someone else may already have one. If so, pick another name and change it in `envs/<env>/main.tf` too.
+Project IDs and bucket names are global, so someone else may already have one. If so, pick another name and replace the old one in every file here, this one too (`grep -rl <old name> .` lists them).
 
 ```bash
 gcloud projects create acme-ops
@@ -77,7 +77,7 @@ gcloud storage buckets update gs://acme-tfstate --versioning
 
 **Budgets.** Not part of this example. Set a monthly budget per env before you go live.
 
-**Container images.** One Docker repository in `acme-ops` serves every env, so the image you tested in stg is the exact one prod runs. Each env's apply gives its nodes read access to it:
+**Container images.** One Docker repository in `acme-ops` serves every env, so prod runs the exact image you tested. Each env's apply gives its nodes read access to it:
 
 ```bash
 gcloud services enable artifactregistry.googleapis.com --project=acme-ops
@@ -152,18 +152,20 @@ The certificate is issued once the CNAME is visible, even before the A record po
 
 ## 4. Cluster access and manifests
 
-You need `roles/container.developer` (or higher) in the project. No VPN or bastion: kubectl goes through the cluster's DNS endpoint.
+You need `roles/container.developer` (or higher) in the project. No VPN or bastion: kubectl goes through the cluster's DNS endpoint. Each env gets a short context name to use with `--context`.
 
 ```bash
 gcloud container clusters get-credentials dev-gke --location=europe-west1-b --project=acme-dev --dns-endpoint
-kubectl apply -f k8s/dev/gateway.yaml
-kubectl apply -f k8s/dev/app.yaml   # edit the placeholder Service name/ports first
+kubectl config set-context dev --cluster=gke_acme-dev_europe-west1-b_dev-gke --user=gke_acme-dev_europe-west1-b_dev-gke
+kubectl --context dev apply -f k8s/dev/gateway.yaml
+kubectl --context dev apply -f k8s/dev/app.yaml   # edit the placeholder Service name/ports first
 ```
 
 ```bash
 gcloud container clusters get-credentials prod-gke --location=europe-west1 --project=acme-prod --dns-endpoint
-kubectl apply -f k8s/prod/gateway.yaml
-kubectl apply -f k8s/prod/app.yaml   # edit the placeholder Service name/ports first
+kubectl config set-context prod --cluster=gke_acme-prod_europe-west1_prod-gke --user=gke_acme-prod_europe-west1_prod-gke
+kubectl --context prod apply -f k8s/prod/gateway.yaml
+kubectl --context prod apply -f k8s/prod/app.yaml   # edit the placeholder Service name/ports first
 ```
 
 ## 5. Verify
@@ -171,6 +173,7 @@ kubectl apply -f k8s/prod/app.yaml   # edit the placeholder Service name/ports f
 Run this per env (shown for `dev`):
 
 ```bash
+kubectl config use-context dev
 # nodes Ready, INTERNAL-IP in 10.10.0.0/25, EXTERNAL-IP <none>
 kubectl get nodes -o wide
 # pod IPs in 10.10.16.0/20
@@ -187,7 +190,7 @@ HTTPS on dev: certificate ACTIVE, Gateway PROGRAMMED, redirect and TLS working (
 
 ```bash
 gcloud certificate-manager certificates describe dev-app-cert --project=acme-dev --format='value(managed.state)'
-kubectl get gateway -n infra external
+kubectl --context dev get gateway -n infra external
 curl -sI http://app.dev.example.com
 curl -s https://app.dev.example.com/healthz
 ```
@@ -196,7 +199,7 @@ HTTPS on prod: certificate ACTIVE, Gateway PROGRAMMED, redirect and TLS working 
 
 ```bash
 gcloud certificate-manager certificates describe prod-app-cert --project=acme-prod --format='value(managed.state)'
-kubectl get gateway -n infra external
+kubectl --context prod get gateway -n infra external
 curl -sI http://app.example.com
 curl -s https://app.example.com/healthz
 ```
@@ -233,12 +236,12 @@ Then in `acme/app`:
 - VPC flow logs (every 5s, all metadata) and the logged deny-all firewall rule are billed per GB. If logging costs surprise you, lower `flow_sampling` or drop `log_config` in `modules/platform/network.tf` for non-prod envs.
 - All resources carry the labels `env`, `platform` and `managed-by` (`default_labels` in `envs/<env>/main.tf`). Add `team` or `cost-center` there for billing reports.
 - Check the maintenance windows (GKE 02:00-08:00 UTC: prod on weekends, other envs Tuesday and Wednesday, Cloud SQL: Sunday 03:00) in `modules/platform/cluster.tf` and `cloudsql.tf`.
-- Other admission webhooks (Istio, Kyverno) on ports other than 443/10250 need the same kind of firewall rule from the control plane. Copy the source range from `gcloud compute firewall-rules list --filter="name~gke-<env>-gke.*master"`.
+- Other admission webhooks (Istio, Kyverno) on ports other than 443/10250 need a firewall rule that lets the control plane reach them. Copy the source range from `gcloud compute firewall-rules list --filter="name~gke-<env>-gke.*master"`.
 - Only namespaces labelled `public-gateway=allowed` can attach routes to the public Gateway. Label a namespace on purpose, as a review step: anything in it can be published to the internet.
 - `k8s/<env>/app.yaml` is a placeholder for a Service `web` (80 -> 8080, `/healthz`). Change it to match your app.
 - Cloud Armor isn't included. Add a `google_compute_security_policy` and attach it with a `GCPBackendPolicy`.
 - Use the Cloud SQL Auth Proxy with Workload Identity, or IAM DB auth. No passwords in manifests.
-- The cluster and Cloud SQL have `deletion_protection = true` (Cloud SQL also `deletion_protection_enabled`). To tear an env down, set them to `false`, apply, then `terraform destroy`. Leave `kms/<env>` alone: GCP never deletes key rings, so the key stays and the next apply of `envs/<env>` picks it up again. The NAT IPs and the ingress IP have `prevent_destroy`: `terraform state rm` them to keep the addresses, or remove the lifecycle block to let them go.
+- **Tearing an env down:** delete the Gateway first (`kubectl --context <env> delete gateway -n infra external`) and wait until `gcloud compute forwarding-rules list --project=acme-<env>` no longer shows its load balancer. Terraform doesn't know about it, and can't delete the SSL policy and certificate map it uses. Then set `deletion_protection` on the cluster and Cloud SQL (there also `deletion_protection_enabled`) to `false` in the module, apply, and run `terraform destroy`. Leave `kms/<env>` alone: GCP never deletes key rings, so the key stays and the next apply of `envs/<env>` picks it up again. The NAT IPs and the ingress IP have `prevent_destroy`: `terraform state rm` them to keep the addresses, or remove the lifecycle block to let them go.
 
 ## Before you apply a change
 

@@ -101,7 +101,6 @@ resource "google_container_node_pool" "default" {
   cluster  = google_container_cluster.gke.id
   location = google_container_cluster.gke.location
   # Zones for this pool's nodes, any of the region's. Default: the cluster's zones (all for HA, one otherwise).
-  # Set it here, not on the cluster, or the database pool gets it too.
   # node_locations = ["europe-west1-b", "europe-west1-c"]
 
   autoscaling {
@@ -126,6 +125,58 @@ resource "google_container_node_pool" "default" {
     disk_type       = var.node_disk_type
     disk_size_gb    = 100
     spot            = var.node_spot
+    image_type      = "COS_CONTAINERD"
+    service_account = google_service_account.gke_nodes.email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+    tags            = [local.node_tag]
+
+    # Only app pods that tolerate Spot run here; everything else goes to the system pool.
+    dynamic "taint" {
+      for_each = var.node_spot ? [1] : []
+      content {
+        key    = "cloud.google.com/gke-spot"
+        value  = "true"
+        effect = "NO_SCHEDULE"
+      }
+    }
+
+    workload_metadata_config {
+      mode = "GKE_METADATA"
+    }
+
+    shielded_instance_config {
+      enable_secure_boot          = true
+      enable_integrity_monitoring = true
+    }
+  }
+
+  depends_on = [google_project_iam_member.gke_nodes, google_artifact_registry_repository_iam_member.gke_nodes]
+}
+
+# On-demand nodes next to Spot app nodes, so DNS and the add-ons don't vanish with them.
+# node_count is per zone: 3 nodes in a regional cluster, 1 in a zonal one.
+resource "google_container_node_pool" "system" {
+  count      = var.node_spot ? 1 : 0
+  name       = "system"
+  cluster    = google_container_cluster.gke.id
+  location   = google_container_cluster.gke.location
+  node_count = 1
+
+  management {
+    auto_repair  = true
+    auto_upgrade = true
+  }
+
+  upgrade_settings {
+    strategy        = "SURGE"
+    max_surge       = 1
+    max_unavailable = 0
+  }
+
+  node_config {
+    machine_type    = "e2-standard-2"
+    disk_type       = "pd-balanced"
+    disk_size_gb    = 50
     image_type      = "COS_CONTAINERD"
     service_account = google_service_account.gke_nodes.email
     oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
