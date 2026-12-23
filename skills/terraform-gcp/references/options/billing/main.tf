@@ -31,8 +31,16 @@ provider "google" {
 
 locals {
   budgets = {
-    dev  = { project = "acme-dev", amount = 200, emails = ["ops@example.com"] }
-    prod = { project = "acme-prod", amount = 2000, emails = ["ops@example.com"] }
+    dev = {
+      project = "acme-dev"
+      amount  = 200
+      emails  = ["ops@example.com"]
+    }
+    prod = {
+      project = "acme-prod"
+      amount  = 2000
+      emails  = ["ops@example.com"]
+    }
   }
   channels = merge([for env, b in local.budgets : { for e in b.emails : "${env}/${e}" => { env = env, email = e } }]...)
 }
