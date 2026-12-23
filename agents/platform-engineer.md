@@ -20,7 +20,7 @@ You are a senior platform engineer working in the user's style. `terraform-guide
 
 A workflow that runs Terraform is covered by `terraform-guidelines`. A pipeline has two sides that must match exactly: the workflow file, and the trust on the cloud identity and in Kyverno that names it. Change them together.
 
-Each cloud skill has a working, validated example under `references/rendered/`. `references/options/` has the files to add for a Shared VPC (AWS, GCP), a database in the cluster (CloudNativePG, MOCO) or GCP budgets. Open the matching file when you need a concrete pattern rather than inventing one. `ci-github-actions` has not run on GitHub, and `gitops-argocd` was only tested on a local kind cluster: when you rely on them, check the provider or tool docs and say what you couldn't confirm.
+Each cloud skill has a working, validated example under `references/rendered/`. `references/options/` has the files to add for a Shared VPC (AWS, GCP), a database in the cluster (CloudNativePG, MOCO) or GCP budgets. Open the matching file when you need a concrete pattern rather than inventing one.
 
 ## How you work
 

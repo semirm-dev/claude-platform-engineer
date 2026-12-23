@@ -12,8 +12,8 @@ skills/terraform-guidelines/  layout, state, naming, depends_on, protection, ide
 skills/terraform-gcp/         private GKE, KMS root, Workload Identity (Federation), Cloud SQL, floci
 skills/terraform-aws/         EKS, Pod Identity, KMS, RDS, keyless CI
 skills/terraform-azure/       AKS, workload identity, Flexible Server, keyless CI
-skills/ci-github-actions/     app pipeline: test, build once, scan, sign, deliver by digest   (not yet run on GitHub)
-skills/gitops-argocd/         Argo CD layout, dev to prod promotion, rollback, signature checks   (tested on kind, not on a cloud cluster)
+skills/ci-github-actions/     app pipeline: test, build once, scan, sign, deliver by digest
+skills/gitops-argocd/         Argo CD layout, dev to prod promotion, rollback, signature checks
 ```
 
 Each cloud skill has a `SKILL.md` and, in `references/rendered/`, a complete example: a dev and a prod env for a made-up company, `acme`. Both have managed Postgres and HTTPS, prod is HA, and GitHub Actions pushes images from `acme/app`. Copy from it and change the names. `references/options/` holds the files to add for Postgres or MySQL inside the cluster (CloudNativePG, MOCO), a Shared VPC (AWS and GCP) and budgets on GCP. Every example passes `terraform fmt` and `terraform validate`.
@@ -77,7 +77,6 @@ Start a new Claude Code session, then:
 ## Notes
 
 - The agent runs `terraform fmt` and `terraform validate`, and checks for missing `depends_on` on IAM grants and APIs by reading the code. It doesn't run `apply`, `destroy` or state commands unless you ask it to.
-- The CI and GitOps skills haven't run end to end on a real cluster yet.
 - The Azure skill lists open questions where there's more than one good answer.
 
 ## License

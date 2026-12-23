@@ -90,7 +90,7 @@ A monthly budget per env, with emails at 50%, 90% and 100%. It only warns, it st
 
 ## Terraform in CI
 
-PR: plan dev and prod, each posted as a comment. Merge to `main`: plan and apply dev, then plan prod, approval, apply that exact plan. Example: `references/ci/terraform.yaml`, `terraform-env.yaml`, and `main.tf` with the plan and apply roles (AWS; its Terraform steps were tested on an emulator, not yet on GitHub or a real account).
+PR: plan dev and prod, each posted as a comment. Merge to `main`: plan and apply dev, then plan prod, approval, apply that exact plan. Example: `references/ci/terraform.yaml`, `terraform-env.yaml`, and `main.tf` with the plan and apply roles (AWS).
 
 - **dev before prod, in one run.** Prod is planned after dev is applied, and skipped if dev failed. Dev applies without approval, because its plan was read in the PR; prod always waits for a person. No changes means no apply and no approval.
 - **Two identities per env.** The plan one is read-only (plus state read), because a PR can run its own code with it. The apply one is trusted only for its GitHub environment: `environment:dev`, or `environment:production` with required reviewers. Both deploy from `main` only.

@@ -7,8 +7,6 @@ description: The user's rules for app CI with GitHub Actions - job order (secret
 
 CI proves a change is good and writes the result to Git. The cluster pulls it from there (`gitops-argocd`). So CI has no cluster credentials, and the image that ships is the one that was tested.
 
-**Not yet run on GitHub.** The `deliver` steps were tested against a local Git remote. Say so when you rely on the `e2e` and `deliver` jobs.
-
 Examples:
 - `~/.claude/skills/terraform-{gcp,aws,azure}/references/rendered/.github/workflows/app.yaml`: `secrets` to `sign`, per cloud. They are the reference: copy them into the app's repo and adapt them there.
 - `references/e2e-and-deliver.yaml`: the two jobs those files leave as a TODO.
@@ -74,7 +72,7 @@ Default is a **folder per environment** on `main`: `deliver` commits the digest 
 actionlint .github/workflows/*.yaml
 kustomize build <every overlay>
 ```
-Then read the first real run. `deliver` can only be checked on GitHub, so say it's unproven until it ran.
+Then read the first real run. `deliver` can only be checked on GitHub.
 
 ## Review checklist
 
