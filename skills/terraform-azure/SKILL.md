@@ -5,7 +5,7 @@ description: The user's rules for Terraform on Azure - AKS with Azure CNI overla
 
 # Terraform on Azure
 
-> **Not yet proven on a real subscription.** These rules come from cplan's Azure templates (validated, `tfdep`-clean, never applied) and the user's drafted P-azure/T2-azure posts. When you rely on one, check the provider docs for that resource and tell the user what you couldn't confirm. Remove this note once a real project has applied it.
+> **Not yet proven on a real subscription.** These rules and the example pass `terraform validate` but were never applied. When you rely on one, check the provider docs for that resource and tell the user what you couldn't confirm. Remove this note once a real project has applied it.
 
 Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexible Server Postgres, HTTPS). Start at `envs/prod/main.tf`, then `modules/platform/aks.tf`. `STEPS.md` has the bootstrap and "Before you go live".
 
@@ -29,7 +29,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 - `local_account_disabled = true` and `azure_active_directory_role_based_access_control { azure_rbac_enabled = true }`: access through Azure roles (`Azure Kubernetes Service RBAC Cluster Admin/Writer/Reader` plus `Cluster User Role`), granted to groups.
 - `network_plugin = "azure"`, `network_plugin_mode = "overlay"`, `network_data_plane = "cilium"`, `network_policy = "cilium"`.
 - `oidc_issuer_enabled = true`, `workload_identity_enabled = true`.
-- **Open question, ask before changing the cluster resource:** no `key_management_service` in the reference; the P2-azure draft encrypts Secrets with a Key Vault key from `shared/`.
+- **Open question, ask before changing the cluster resource:** no `key_management_service` in the reference; the alternative is to encrypt Secrets with a Key Vault key from `shared/`.
 - `automatic_upgrade_channel = "patch"`, `node_os_upgrade_channel = "NodeImage"`, maintenance on Sundays; minor upgrades are the user's call.
 - `sku_tier = "Standard"` with HA or prod (uptime SLA), `Free` otherwise.
 - `api_server_access_profile.authorized_ip_ranges` when the API is public; never `0.0.0.0/0`.
@@ -44,6 +44,12 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 ## Pod identity
 
 - Workload identity: a user-assigned identity, an `azurerm_federated_identity_credential` with `issuer = azurerm_kubernetes_cluster.aks.oidc_issuer_url` and `subject = "system:serviceaccount:<ns>:<sa>"`, and role assignments scoped to the one resource. No secrets.
+
+## VMs, other subscriptions and people
+
+- **VMs:** a user-assigned identity in the `identity` block, with role assignments on the one resource. Set `AZURE_CLIENT_ID` for the app so the SDK picks the right identity. Everything on that VM can use it.
+- **Another subscription, same Entra tenant:** give the role straight to their identity, scoped to the one resource. Nothing to assume, unlike AWS.
+- **People:** role assignments to an Entra group. Reading data needs a Data role (`Storage Blob Data Reader`), `Reader` alone doesn't give it.
 
 ## Postgres Flexible Server
 
@@ -61,12 +67,12 @@ Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workf
 - **`sub` comes from GitHub, not from the repo name.** The example takes it as `var.github_subject`, looked up with the `gh api` command in `STEPS.md` into `ci/terraform.tfvars` (not in the example, it differs per repo) and checked by the variable's validation. Repos created, renamed or transferred after 15 July 2026 have IDs in it (`repo:owner@123/name@456`), and a hardcoded `repo:owner/name` rejects them.
 - `AcrPush` on the one registry, never `Contributor` on the subscription.
 
-## Open questions (sources disagree)
+## Open questions (more than one good answer)
 
 If your change creates, edits or reuses a resource named in one of these, list that question under "Needs your decision" in your report, with both options. Don't pick one silently.
 
-- **Secrets encryption** (`azurerm_kubernetes_cluster`, `key_management_service`, Key Vault). The P2-azure draft encrypts Secrets with a Key Vault key (`key_management_service`, control plane identity with `Key Vault Crypto User` on the key, vault with purge protection) in a `shared/` root; cplan's AKS template doesn't set it.
-- **Which workflows may push** (`azurerm_federated_identity_credential`). cplan trusts the default `sub`, so any workflow on `main` of the repo can push, and the repo needs no extra setup. The T2-azure draft customizes the repo's OIDC subject to include `job_workflow_ref`, so only one workflow file can; that changes `sub` for every cloud login from that repo.
+- **Secrets encryption** (`azurerm_kubernetes_cluster`, `key_management_service`, Key Vault). One option is to encrypt Secrets with a Key Vault key (`key_management_service`, control plane identity with `Key Vault Crypto User` on the key, vault with purge protection) in a `shared/` root. The reference doesn't set it.
+- **Which workflows may push** (`azurerm_federated_identity_credential`). The reference trusts the default `sub`, so any workflow on `main` of the repo can push, and the repo needs no extra setup. The alternative customizes the repo's OIDC subject to include `job_workflow_ref`, so only one workflow file can; that changes `sub` for every cloud login from that repo.
 
 ## Review checklist
 

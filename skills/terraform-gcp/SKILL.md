@@ -5,8 +5,8 @@ description: The user's rules for Terraform on Google Cloud - private GKE with t
 
 # Terraform on GCP
 
-Proven on real GKE (the user's P1-P3 and T2 posts, goplusplus, cplan). Working code:
-- `references/rendered/`: a full two-env plan (dev, prod with HA, Cloud SQL Postgres, HTTPS), validated and `tfdep`-clean. Start at `envs/prod/main.tf`, then `modules/platform/cluster.tf`. `STEPS.md` has the bootstrap and the "Before you go live" list.
+Proven on real GKE. Working code:
+- `references/rendered/`: a full two-env plan (dev, prod with HA, Cloud SQL Postgres, HTTPS), validated. Start at `envs/prod/main.tf`, then `modules/platform/cluster.tf`. `STEPS.md` has the bootstrap and the "Before you go live" list.
 - `references/rendered/ci/main.tf` + `.github/workflows/app.yaml`: keyless GitHub Actions pushing to the `apps` repo made at bootstrap. Use this one by default.
 - `references/ci-identity/main.tf`: the same trust, for a shared root that also creates the Artifact Registry repo in Terraform.
 
@@ -40,6 +40,9 @@ Everything here is in `references/rendered/modules/platform/cluster.tf`:
 ## Identities
 
 - **Node service account**, never the Compute Engine default (it usually has Editor): `roles/container.defaultNodeServiceAccount` on the project and `roles/artifactregistry.reader` on the `apps` repo only. The node pool `depends_on` both grants.
+- **VMs** outside GKE: their own service account in the `service_account` block with scope `cloud-platform`; the IAM roles decide the access, not scopes. Everything on that VM gets them.
+- **Another project:** give the role straight to their service account, on the one resource. Nothing to assume, unlike AWS.
+- **People:** `group:<name>@<domain>` as the member, not `user:`.
 - **Pods** get access through Workload Identity, directly on the resource, without a Google service account or key:
   `member = "principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/<ns>/sa/<ksa>"`
 - **CI** (`references/rendered/ci/main.tf`): Workload Identity Federation pool + OIDC provider for `https://token.actions.githubusercontent.com`, a CI service account, `roles/iam.workloadIdentityUser` for the repo's principalSet, and `roles/artifactregistry.writer` **on the one repository**. It lives in its own `ci/` root (or a shared one), not an env root, so destroying a cluster never deletes the images or CI access.

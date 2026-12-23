@@ -1,6 +1,6 @@
 ---
 name: terraform-guidelines
-description: The user's Terraform guidelines for any cloud - repo layout (one shared module, thin env roots, separate roots for what must outlive an env), remote state, version pinning, default labels/tags, naming, explicit depends_on on IAM grants and APIs, protecting stateful resources, attributes that force replacement, keyless identities and least privilege, running plan and apply in CI, recovering from a failed apply or stuck state lock, and how to verify with fmt, validate, tfdep and plan. Use this whenever writing, reviewing, refactoring or designing ANY Terraform or OpenTofu code, adding a resource or module, laying out a new infrastructure repo, or deciding where a resource's state should live - even if the user doesn't mention guidelines or style.
+description: The user's Terraform guidelines for any cloud - repo layout (one shared module, thin env roots, separate roots for what must outlive an env), remote state, version pinning, default labels/tags, naming, explicit depends_on on IAM grants and APIs, protecting stateful resources, attributes that force replacement, keyless identities and least privilege, running plan and apply in CI, recovering from a failed apply or stuck state lock, and how to verify with fmt, validate and plan. Use this whenever writing, reviewing, refactoring or designing ANY Terraform or OpenTofu code, adding a resource or module, laying out a new infrastructure repo, or deciding where a resource's state should live - even if the user doesn't mention guidelines or style.
 ---
 
 # Terraform guidelines
@@ -45,7 +45,7 @@ Terraform orders resources by references. It cannot see that a resource needs an
 
 - Every resource that uses a service gets `depends_on = [<the API enablement>]`.
 - Every resource that acts as an identity (node pool, cluster, workload) gets `depends_on` on the grants that identity needs: the node pool waits for the node service account's roles, the cluster waits for the KMS key grant.
-- Run `tfdep .` after every change: it flags these. If it isn't installed, check by hand.
+- No Terraform command flags a missing one, so after every change go through each new resource and ask which API and which grants it needs.
 
 ## Protect state you can't recreate
 
@@ -59,6 +59,8 @@ Terraform orders resources by references. It cannot see that a resource needs an
 - **No long-lived keys anywhere:** no service account JSON keys, access keys or client secrets in CI or in Kubernetes. CI uses OIDC federation; pods use the cloud's workload identity.
 - **Grant on the one resource,** not the project/account/subscription: `artifactregistry.writer` on the repository, `ecr:PutImage` on the one repository ARN, `AcrPush` on the one registry.
 - **Nodes get the minimum** (logs/metrics + image pull). Anything an app needs goes to the app's own identity.
+- **App namespaces get the `pod-security.kubernetes.io/enforce: baseline` label.** A pod with `hostNetwork` can use the node's identity even when pods are otherwise kept away from it, and `hostPID`, `hostPath` and `privileged` open the node too. Not on `kube-system`, system pods need them.
+- **People get access through groups** (IAM Identity Center on AWS, Google groups, Entra groups), never one by one, and narrower in prod than in dev.
 - **Federation trust is pinned** to repo, branch and workflow file, never just the issuer or audience. Azure can only match `sub`, see `terraform-azure`.
 - **GitHub's `sub` has two formats.** Repos created, renamed or transferred after 15 July 2026 send `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`; older ones send `repo:OWNER/REPO:ref:refs/heads/main` unless they opted in. A trust on the wrong one rejects every login. Check with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`, don't guess.
 - `0.0.0.0/0` on a control plane or admin port is a red flag. Prefer identity-gated endpoints over IP allowlists.
@@ -93,7 +95,6 @@ From every root you touched:
 ```bash
 terraform fmt -check -recursive
 terraform init -backend=false -input=false && terraform validate
-tfdep .
 tflint            # only if the repo has .tflint.hcl
 terraform plan    # only with real credentials and state; read it for replace/destroy
 ```
@@ -104,6 +105,7 @@ Never `apply`, `destroy`, `import`, `state rm/mv/push` or `force-unlock` unless 
 When reviewing Terraform, flag:
 - a destroy or replace of something stateful (DB, cluster, bucket, key, static IP), or an attribute change that forces one
 - grants on the project/account/subscription where one resource would do; `*` resources in IAM policies; nodes with more than pull + logs
+- app namespaces without the `baseline` Pod Security label; access given to single people instead of groups
 - long-lived keys or secrets (JSON keys, access keys, client secrets, passwords in variables or manifests)
 - federation trust without a repo/branch/workflow condition, or on a `sub` format the repo doesn't send
 - CI where a PR can reach the apply identity, where apply doesn't use the approved plan, or where prod can apply before dev or without a person
