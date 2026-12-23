@@ -5,7 +5,7 @@ description: The user's rules for GitOps with Argo CD - repo layout with a folde
 
 # GitOps with Argo CD
 
-Git says what runs; the cluster pulls it. A deploy is a commit, a rollback is a revert, and nobody runs `kubectl apply` on a shared cluster. `cicd-github-actions` covers how the digest gets into Git.
+Git says what runs; the cluster pulls it. A deploy is a commit, a rollback is a revert, and nobody runs `kubectl apply` on a shared cluster. `ci-github-actions` covers how the digest gets into Git.
 
 **Tested on a local kind cluster** (Argo CD 3.6, Kyverno 1.20): waves, self-management, the signature check, PostSync tests, notifications and rollback. Not yet on a cloud cluster, so say so when you rely on it.
 

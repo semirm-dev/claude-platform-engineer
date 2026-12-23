@@ -1,9 +1,9 @@
 ---
-name: cicd-github-actions
-description: The user's rules for app CI/CD with GitHub Actions - job order (secrets, test, build, e2e, push, sign, deliver), building the image once, actions pinned to a commit SHA, read-only permissions, keyless cloud login, Trivy and Gitleaks, smoke tests on a throwaway kind cluster, Cosign keyless signing with an SBOM, and delivering by digest through Git so CI never touches a cluster. Use this whenever writing, reviewing or debugging a GitHub Actions workflow that tests, builds, scans, signs, pushes or deploys an app or container image, or when deciding where slow tests run or how a release reaches dev and prod. For workflows that run Terraform use terraform-guidelines.
+name: ci-github-actions
+description: The user's rules for app CI with GitHub Actions - job order (secrets, test, build, e2e, push, sign, deliver), building the image once, actions pinned to a commit SHA, read-only permissions, keyless cloud login, Trivy and Gitleaks, smoke tests on a throwaway kind cluster, Cosign keyless signing with an SBOM, and delivering by digest through Git so CI never touches a cluster. Use this whenever writing, reviewing or debugging a GitHub Actions workflow that tests, builds, scans, signs, pushes or deploys an app or container image, or when deciding where slow tests run or how a release reaches dev and prod. For what happens in the cluster after that (Argo CD, promotion, rollback) use gitops-argocd; for workflows that run Terraform use terraform-guidelines.
 ---
 
-# CI/CD with GitHub Actions
+# CI with GitHub Actions
 
 CI proves a change is good and writes the result to Git. The cluster pulls it from there (`gitops-argocd`). So CI has no cluster credentials, and the image that ships is the one that was tested.
 

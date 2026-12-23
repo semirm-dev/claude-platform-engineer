@@ -4,7 +4,7 @@
 [![Claude Code](https://img.shields.io/badge/Claude_Code-subagent_%2B_skills-D97757?logo=claude&logoColor=white)](https://claude.com/claude-code)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-This repo holds a Claude Code subagent called `platform-engineer`, along with the skills it uses. They cover my cloud-agnostic Terraform guidelines, playbooks for GKE, EKS and AKS, and CI/CD with GitHub Actions and Argo CD. More Kubernetes add-on and security skills (Velero, the rest of Kyverno) come later.
+This repo holds a Claude Code subagent called `platform-engineer`, along with the skills it uses. They cover my cloud-agnostic Terraform guidelines, playbooks for GKE, EKS and AKS, CI with GitHub Actions and GitOps with Argo CD. More Kubernetes add-on and security skills (Velero, the rest of Kyverno) come later.
 
 ```
 agents/platform-engineer.md   the subagent; preloads terraform-guidelines, loads the other skills on demand
@@ -12,7 +12,7 @@ skills/terraform-guidelines/  layout, state, naming, depends_on, protection, ide
 skills/terraform-gcp/         private GKE, KMS root, Workload Identity (Federation), Cloud SQL, floci
 skills/terraform-aws/         EKS, Pod Identity, KMS, RDS, keyless CI   (not yet proven on a real account)
 skills/terraform-azure/       AKS, workload identity, Flexible Server, keyless CI   (not yet proven)
-skills/cicd-github-actions/   app pipeline: test, build once, scan, sign, deliver by digest   (not yet run on GitHub)
+skills/ci-github-actions/     app pipeline: test, build once, scan, sign, deliver by digest   (not yet run on GitHub)
 skills/gitops-argocd/         Argo CD layout, dev to prod promotion, rollback, signature checks   (tested on kind, not on a cloud cluster)
 ```
 
@@ -72,12 +72,12 @@ Either way, start a new Claude Code session afterwards.
 Start a new Claude Code session, then:
 
 - run `/agents` and check that `platform-engineer` is listed
-- check that the `terraform-*`, `cicd-github-actions` and `gitops-argocd` skills appear in the session's skill list
+- check that the `terraform-*`, `ci-github-actions` and `gitops-argocd` skills appear in the session's skill list
 
 ## Notes
 
 - The agent runs `terraform fmt` and `terraform validate`, and checks for missing `depends_on` on IAM grants and APIs by reading the code. It doesn't run `apply`, `destroy` or state commands unless you ask it to.
-- The CI/CD and GitOps skills haven't run end to end on a real cluster yet.
+- The CI and GitOps skills haven't run end to end on a real cluster yet.
 - The AWS and Azure skills haven't been applied to a real account yet. They carry a warning and list open questions where there's more than one good answer. Remove the warning once a real project proves them.
 
 ## License
