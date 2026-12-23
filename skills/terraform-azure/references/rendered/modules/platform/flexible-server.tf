@@ -66,7 +66,10 @@ resource "azurerm_postgresql_flexible_server" "pg" {
     ignore_changes  = [zone, high_availability[0].standby_availability_zone] # they swap in a failover
   }
 
-  depends_on = [azurerm_private_dns_zone_virtual_network_link.pg]
+  depends_on = [
+    azurerm_private_dns_zone_virtual_network_link.pg,
+    azurerm_subnet_network_security_group_association.database,
+  ]
 }
 
 # Stops a delete from the portal or CLI too, which would take the backups with it.

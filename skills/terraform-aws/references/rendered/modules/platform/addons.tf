@@ -17,6 +17,14 @@ resource "aws_eks_addon" "vpc_cni" {
     enableNetworkPolicy = "true"
     env                 = { ENABLE_PREFIX_DELEGATION = "true" } # pod IPs in blocks of 16: more pods per node, faster starts
   })
+
+  # Its own role, not the node's: every hostNetwork pod can use that one.
+  pod_identity_association {
+    role_arn        = aws_iam_role.pod["vpc-cni"].arn
+    service_account = "aws-node"
+  }
+
+  depends_on = [aws_eks_addon.before_nodes, aws_iam_role_policy_attachment.vpc_cni] # the Pod Identity agent hands it the role
 }
 
 resource "aws_eks_addon" "before_nodes" {
@@ -33,7 +41,7 @@ resource "aws_eks_addon" "coredns" {
   addon_version               = data.aws_eks_addon_version.this["coredns"].version
   resolve_conflicts_on_update = "OVERWRITE"
 
-  depends_on = [aws_eks_node_group.app]
+  depends_on = [aws_eks_node_group.app, aws_eks_node_group.system]
 }
 
 resource "aws_eks_addon" "ebs_csi" {
@@ -47,5 +55,5 @@ resource "aws_eks_addon" "ebs_csi" {
     service_account = "ebs-csi-controller-sa"
   }
 
-  depends_on = [aws_eks_node_group.app, aws_iam_role_policy_attachment.ebs_csi]
+  depends_on = [aws_eks_node_group.app, aws_eks_node_group.system, aws_iam_role_policy_attachment.ebs_csi]
 }

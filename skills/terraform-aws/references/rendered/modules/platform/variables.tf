@@ -19,7 +19,7 @@ variable "env_cidr" {
 }
 
 variable "ha" {
-  description = "true spreads nodes, NAT gateways over 3 zones, and gives RDS a standby and a bigger instance. false keeps everything in one zone, which is cheaper."
+  description = "true spreads nodes and NAT gateways over 3 zones, and gives RDS a standby and a bigger instance. false keeps everything in one zone, which is cheaper."
   type        = bool
 }
 
@@ -34,9 +34,8 @@ variable "kubernetes_version" {
 }
 
 variable "kubectl_cidrs" {
-  description = "Where kubectl may connect from. IAM still decides who gets in; list your office or VPN ranges here to also hide the endpoint from everyone else."
+  description = "Public ranges kubectl may connect from, such as your office or VPN. IAM still decides who gets in."
   type        = list(string)
-  default     = ["0.0.0.0/0"]
 }
 
 variable "node_machine_types" {
@@ -45,7 +44,7 @@ variable "node_machine_types" {
 }
 
 variable "node_spot" {
-  description = "true: app nodes run on Spot, cheaper but AWS can take them back at any time."
+  description = "true: app nodes run on Spot, cheaper but AWS can take them back at any time. Adds on-demand system nodes and taints the Spot ones."
   type        = bool
 }
 

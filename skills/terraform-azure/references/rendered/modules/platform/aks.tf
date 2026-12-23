@@ -50,7 +50,7 @@ resource "azurerm_kubernetes_cluster" "aks" {
 
   # System pods (CoreDNS, metrics). AKS wants at least 4 vCPUs here and no Spot. App pods are
   # kept off it, except with Spot app nodes: there it's the only place for pods that don't
-  # tolerate Spot, like cert-manager and the operators.
+  # tolerate Spot, like add-ons.
   default_node_pool {
     name                         = "system"
     vm_size                      = "Standard_D4as_v5"
@@ -86,11 +86,8 @@ resource "azurerm_kubernetes_cluster" "aks" {
   }
 
   # kubectl without a VPN, gated by Entra ID and these ranges.
-  dynamic "api_server_access_profile" {
-    for_each = length(var.kubectl_cidrs) > 0 ? [1] : []
-    content {
-      authorized_ip_ranges = var.kubectl_cidrs
-    }
+  api_server_access_profile {
+    authorized_ip_ranges = concat(var.kubectl_cidrs, ["${azurerm_public_ip.nat.ip_address}/32"]) # the nodes come in through NAT
   }
 
   auto_scaler_profile {

@@ -74,7 +74,7 @@ cat subscriptions.json   # check: an ID for each, no null
 
 Commit the file. The IDs aren't secret.
 
-**Terraform state**, versioned so you can recover from a bad apply. Storage account names are global and take only letters and digits, so someone else may already have one. If so, pick another name and change it in `envs/<env>/main.tf` too. The same goes for `flow_logs_account`.
+**Terraform state**, versioned so you can recover from a bad apply. Storage account names are global and take only letters and digits, so someone else may already have one. If so, pick another name and replace the old one in every file here, this one too (`grep -rl <old name> .` lists them). The same goes for `flow_logs_account`, set in `envs/<env>/main.tf`.
 
 ```bash
 az group create --name ops --location northeurope --subscription acme-ops
@@ -89,7 +89,7 @@ az role assignment create --role "Storage Blob Data Contributor" --assignee "$(a
   --scope "$(az storage account show --name acmetfstate --resource-group ops --subscription acme-ops --query id --output tsv)"
 ```
 
-**Container images.** One registry in `acme-ops` serves every env, so the image you tested in stg is the exact one prod runs. Each env's apply lets its nodes pull from it. Its name is global too:
+**Container images.** One registry in `acme-ops` serves every env, so prod runs the exact image you tested. Each env's apply lets its nodes pull from it. Its name is global too, so replace it the same way if it's taken:
 
 ```bash
 az acr create --name acmeimages --resource-group ops --location northeurope --sku Standard --admin-enabled false --subscription acme-ops
@@ -159,7 +159,7 @@ Create a record for each env at your DNS provider. The load balancer has no fixe
 
 ## 4. Cluster access
 
-Being Owner of the subscription doesn't let you into the cluster, so give yourself the role. No VPN or bastion: kubectl goes through the cluster's public endpoint, gated by Entra ID. To also limit it to your office or VPN, set `kubectl_cidrs` in the module block of `envs/<env>/main.tf`, with the env's NAT IP in the list.
+Being Owner of the subscription doesn't let you into the cluster, so give yourself the role. No VPN or bastion: kubectl goes through the cluster's public endpoint, gated by Entra ID and by `kubectl_cidrs` in `envs/<env>/main.tf`. Does kubectl time out? Your IP isn't in that list.
 
 ```bash
 az role assignment create --role "Azure Kubernetes Service RBAC Cluster Admin" \
@@ -300,9 +300,10 @@ Then in `acme/app`:
 
 ## Before you go live
 
+- **Keep `kubectl_cidrs` narrow**, for prod at least: only your office or VPN ranges. It's per env, in `envs/<env>/main.tf`. The module adds the env's NAT IP, which the nodes come in through.
 - **Minor Kubernetes upgrades are yours to start.** Raise `kubernetes_version` by one minor version in `envs/<env>/main.tf` and apply, least important env first. Terraform upgrades the control plane, then the node pools. AKS supports a version for about a year. Don't let one run out: the cluster loses support, and Azure may upgrade it for you.
 - Patches and node images install themselves on Sundays 03:00-07:00 UTC. Change the `maintenance_window` blocks in `modules/platform/aks.tf` if that's your busy time.
-- Azure encrypts Kubernetes Secrets, disks and storage with keys it manages. If you must hold the keys yourself, look at `key_management_service` (etcd) and `disk_encryption_set_id` on the cluster.
+- Azure encrypts Kubernetes Secrets, disks and storage with keys it manages. If you must hold the keys yourself, look at `key_management_service` (etcd) and `disk_encryption_set_id` on the cluster. Give the first a key ID without a version: that's AKS's current encryption, with a version you get the old one.
 - Every env uses the same local `modules/platform`, so a module change hits all envs at their next apply. Once you're live, pin each env to a tagged version (`source = "git::https://...//modules/platform?ref=v1.2.0"`) and promote changes dev → prod.
 - Each env keeps its network, cluster and database in one Terraform state: one apply, and no values to pass between states. Split it only when you have a reason, such as another team owning a part or slow plans. Start with the database: it holds the data and rarely changes, while the cluster changes often.
 - **Splitting the database out later**, without recreating it. Try it on your least important env first, with the module pinned per env as above:

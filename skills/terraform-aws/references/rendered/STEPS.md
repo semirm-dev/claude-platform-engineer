@@ -73,7 +73,9 @@ aws configure sso --profile acme-prod
 aws sts get-caller-identity --profile acme-dev   # check: the right account ID
 ```
 
-**Terraform state**, versioned so you can recover from a bad apply. Bucket names are global, so someone else may already have one. If so, pick another name and change it in `envs/<env>/main.tf` too. The same goes for the flow logs buckets, `acme-<env>-flow-logs`: their name is set in `modules/platform/main.tf`.
+**Terraform state**, versioned so you can recover from a bad apply. Bucket names are global, so someone else may already have one. If so, pick another name and replace the old one in every file here, this one too (`grep -rl <old name> .` lists them). These buckets need free names too:
+
+- Flow logs, `acme-<env>-flow-logs`: set in `modules/platform/network.tf`.
 
 ```bash
 aws s3 mb s3://acme-tfstate --region eu-west-1 --profile acme-ops
@@ -93,7 +95,7 @@ aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A 
 aws service-quotas get-service-quota --service-code ec2 --quota-code L-34B43A08 --query Quota.Value --region eu-west-1 --profile $P
 ```
 
-**Container images.** One registry in `acme-ops` serves every env, so the image you tested in stg is the exact one prod runs. ECR has one repository per image; repeat this for each. The policy lets every account in your organization pull:
+**Container images.** One registry in `acme-ops` serves every env, so prod runs the exact image you tested. ECR has one repository per image; repeat this for each. The policy lets every account in your organization pull:
 
 ```bash
 ORG=$(aws organizations describe-organization --query Organization.Id --output text --profile acme-ops)
@@ -174,7 +176,7 @@ Keep the record: AWS checks it again every time it renews the certificate.
 
 ## 4. Cluster access and add-ons
 
-Whoever ran the apply is cluster admin. No VPN or bastion: kubectl goes through the cluster's public endpoint, gated by IAM. To also limit it to your office or VPN, set `kubectl_cidrs` in `envs/<env>/main.tf`.
+Whoever ran the apply is cluster admin. No VPN or bastion: kubectl goes through the cluster's public endpoint, gated by IAM and by `kubectl_cidrs` in `envs/<env>/main.tf`. Does kubectl time out? Your IP isn't in that list.
 
 The autoscaler adds and removes nodes between min and max. Its version must match the cluster's Kubernetes version (1.36):
 
@@ -322,15 +324,17 @@ Then in `acme/app`:
 
 ## Before you go live
 
+- **Keep `kubectl_cidrs` narrow**, for prod at least: only your office or VPN ranges. It's per env, in `envs/<env>/main.tf`.
+- **Turn on CloudTrail and GuardDuty for the whole organization.** CloudTrail records who did what in every account, GuardDuty flags suspicious activity. This example sets up neither, since they belong to the organization and not to one env.
 - **Kubernetes upgrades are yours to start.** Raise `kubernetes_version` by one minor version in `envs/<env>/main.tf` and apply, least important env first. Terraform upgrades the control plane, then the nodes one by one, then the add-ons. Then raise the autoscaler's `image.tag` to match. EKS supports a version for 14 months. After that it upgrades the cluster by itself (`upgrade_policy`), so don't let it come to that in prod.
 - **Node images don't update by themselves either.** EKS releases patched ones every few weeks. Roll them out with `aws eks update-nodegroup-version --cluster-name <env>-eks --nodegroup-name app-1` (and the other groups), dev first.
-- Kubernetes Secrets are encrypted with the KMS key `<env>-eks-secrets` (rotated yearly). Don't disable or delete it: every Secret in the cluster becomes unreadable.
+- Everything the Kubernetes API stores, Secrets included, is encrypted with the KMS key `<env>-eks-secrets` (rotated yearly). Don't disable or delete it while the cluster exists: without it the cluster stops working, and once it's deleted can't be recovered.
 - Every env uses the same local `modules/platform`, so a module change hits all envs at their next apply. Once you're live, pin each env to a tagged version (`source = "git::https://...//modules/platform?ref=v1.2.0"`) and promote changes dev → prod.
 - Each env keeps its network, cluster and database in one Terraform state: one apply, and no values to pass between states. Split it only when you have a reason, such as another team owning a part or slow plans. Start with the database: it holds the data and rarely changes, while the cluster changes often.
 - **Splitting the database out later**, without recreating it. Try it on your least important env first, with the module pinned per env as above:
   1. Move `modules/platform/rds.tf` and its outputs to a new root, `envs/<env>/database/main.tf`, with its own backend `key`. Pass in what it needs from the env: the VPC, the database subnets and the cluster's security group.
   2. In the module, leave a `removed` block with `lifecycle { destroy = false }` for each resource you moved. Apply the env: the plan must say they are no longer managed, not destroyed.
-  3. In the new root, add an `import` block for each one. Apply only if the plan imports them all and destroys or replaces nothing.
+  3. In the new root, add an `import` block for each one except `random_id`, which may be created again. Apply only if the plan imports the rest and destroys or replaces nothing.
   4. From then on, apply the env before its database, and tear down the database first.
 - Terraform runs as you. For CI, create a role per env account that trusts your CI's OIDC tokens (GitHub Actions, GitLab and others support it), so no access keys exist. CI then needs profiles with the same names, or drop `profile` from the providers.
 - NAT gateways and traffic between zones are billed per GB. If a service moves a lot of data, keep its calls inside a zone (`trafficDistribution: PreferClose` on the Service).
@@ -342,8 +346,9 @@ Then in `acme/app`:
 - AWS WAF isn't included. Create a web ACL and set it under `wafV2` in the LoadBalancerConfiguration in `k8s/<env>/gateway.yaml`.
 - When you upgrade the load balancer controller, take its new IAM policy into `modules/platform/lbc-policy.json` and apply its CRDs by hand: Helm doesn't upgrade them.
 - Create a user per app in the database, and don't run apps as the admin user. Connections must use TLS.
+- Database backups stay in this region and account, and the automated ones go when the database is deleted. If prod must survive losing a region, copy them to a second one with `aws_db_instance_automated_backups_replication`, which costs extra.
 - RDS patches itself on Sundays 03:00-04:00 UTC. Change `maintenance_window` in `modules/platform/rds.tf` if that's your busy time.
-- **Tearing an env down:** delete the Gateway first (`kubectl delete gateway -n infra external`) and wait until its load balancer is gone, since Terraform doesn't know about it and can't delete the network under it. Then set `deletion_protection = false` on the cluster and the database in the module, apply, and run `terraform destroy`. The KMS key and the NAT IPs have `prevent_destroy`: `terraform state rm` them to keep them, or remove the lifecycle block to let them go. The flow logs bucket can't be deleted while it holds logs: empty it first (S3 console → Empty), and again if the destroy still stops on it, since the last logs arrive late.
+- **Tearing an env down:** delete the Gateway first (`kubectl delete gateway -n infra external`) and wait until its load balancer is gone, since Terraform doesn't know about it and can't delete the network under it. Then set `deletion_protection = false` on the cluster and the database in the module, apply, and run `terraform destroy`. The NAT IPs have `prevent_destroy`: `terraform state rm` them to keep them, or remove the lifecycle block to let them go. The flow logs bucket can't be deleted while it holds logs: empty it first (S3 console → Empty), and again if the destroy still stops on it, since the last logs arrive late.
 
 ## Before you apply a change
 

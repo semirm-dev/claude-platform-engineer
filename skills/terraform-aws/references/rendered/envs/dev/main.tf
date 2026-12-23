@@ -42,6 +42,7 @@ module "platform" {
   ha                 = false
   prod               = false
   kubernetes_version = "1.36"
+  kubectl_cidrs      = ["203.0.113.0/24"]
   node_machine_types = ["t3a.xlarge"]
   node_spot          = false
   node_min           = 2

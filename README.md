@@ -78,7 +78,7 @@ Start a new Claude Code session, then:
 
 - The agent runs `terraform fmt` and `terraform validate`, and checks for missing `depends_on` on IAM grants and APIs by reading the code. It doesn't run `apply`, `destroy` or state commands unless you ask it to.
 - The CI and GitOps skills haven't run end to end on a real cluster yet.
-- The AWS and Azure skills haven't been applied to a real account yet. They carry a warning and list open questions where there's more than one good answer. Remove the warning once a real project proves them.
+- The AWS and Azure skills haven't been applied to a real account yet. They carry a warning, and the Azure one lists open questions where there's more than one good answer. Remove the warning once a real project proves them.
 
 ## License
 

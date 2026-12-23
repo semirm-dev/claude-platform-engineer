@@ -55,6 +55,7 @@ module "platform" {
   ha                 = false
   prod               = false
   kubernetes_version = "1.36"
+  kubectl_cidrs      = ["203.0.113.0/24"]
   node_machine_type  = "Standard_D4as_v5"
   node_spot          = false
   node_min           = 2

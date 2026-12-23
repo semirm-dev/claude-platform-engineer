@@ -16,7 +16,6 @@ resource "aws_iam_role" "node" {
 resource "aws_iam_role_policy_attachment" "node" {
   for_each = toset([
     "AmazonEKSWorkerNodePolicy",
-    "AmazonEKS_CNI_Policy",
     "AmazonEC2ContainerRegistryPullOnly",
   ])
   role       = aws_iam_role.node.name
@@ -84,8 +83,58 @@ resource "aws_eks_node_group" "app" {
     enabled = true
   }
 
+  # Only app pods that tolerate Spot run here; everything else goes to the system nodes.
+  dynamic "taint" {
+    for_each = var.node_spot ? [1] : []
+    content {
+      key    = "spot"
+      value  = "true"
+      effect = "NO_SCHEDULE"
+    }
+  }
+
   lifecycle {
     ignore_changes = [scaling_config[0].desired_size] # the cluster autoscaler's job
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.node,
+    aws_eks_addon.vpc_cni,
+    aws_eks_addon.before_nodes,
+    aws_route.private, # nodes need the NAT route to pull images and join
+    aws_route_table_association.private,
+  ]
+}
+
+# On-demand nodes next to Spot app nodes, so DNS and the autoscaler don't vanish with them.
+# One per zone: 3 with HA, 1 without.
+resource "aws_eks_node_group" "system" {
+  count           = var.node_spot ? local.node_zones : 0
+  node_group_name = "system-${count.index + 1}"
+  cluster_name    = aws_eks_cluster.eks.name
+  node_role_arn   = aws_iam_role.node.arn
+  subnet_ids      = [local.private_subnets[count.index]]
+  version         = aws_eks_cluster.eks.version
+  ami_type        = "AL2023_x86_64_STANDARD"
+  instance_types  = ["t3a.large"]
+
+  launch_template {
+    id      = aws_launch_template.node.id
+    version = aws_launch_template.node.latest_version
+  }
+
+  scaling_config {
+    min_size     = 1
+    max_size     = 1
+    desired_size = 1
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  node_repair_config {
+    enabled = true
   }
 
   depends_on = [

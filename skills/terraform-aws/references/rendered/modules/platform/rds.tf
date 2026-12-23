@@ -4,7 +4,7 @@ resource "aws_db_subnet_group" "pg" {
 }
 
 resource "aws_security_group" "pg" {
-  name        = "${var.env}-pg"
+  name_prefix = "${var.env}-pg-"
   description = "Postgres, reachable from the cluster only"
   vpc_id      = local.vpc_id
 
@@ -33,6 +33,11 @@ resource "aws_db_parameter_group" "pg" {
   lifecycle {
     create_before_destroy = true
   }
+}
+
+# New with every rebuild of the env, so its final snapshot doesn't clash with the last one's.
+resource "random_id" "pg_snapshot" {
+  byte_length = 4
 }
 
 resource "aws_db_instance" "pg" {
@@ -64,5 +69,5 @@ resource "aws_db_instance" "pg" {
 
   deletion_protection       = true
   skip_final_snapshot       = false
-  final_snapshot_identifier = "${var.env}-pg-final"
+  final_snapshot_identifier = "${var.env}-pg-final-${random_id.pg_snapshot.hex}"
 }

@@ -27,9 +27,9 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 ## EKS cluster
 
 - `access_config.authentication_mode = "API"`: access entries in IAM, not the `aws-auth` ConfigMap. `bootstrap_cluster_creator_admin_permissions = true` makes whoever runs the first apply admin.
-- `endpoint_private_access = true`; public access only with `public_access_cidrs = var.kubectl_cidrs` (never `0.0.0.0/0`), gated by IAM.
+- `endpoint_private_access = true`; public access only with `public_access_cidrs = var.kubectl_cidrs` (never `0.0.0.0/0`, and no default, so Terraform stops until it's set), gated by IAM.
 - `deletion_protection = true`. Control plane log group created by Terraform with `retention_in_days` (EKS would keep logs forever).
-- `encryption_config` for Secrets with a customer KMS key. **Open question:** the reference keeps the key in the env root; the alternative is `shared/`. Ask before touching the key. The cluster role's policy allows `kms:Encrypt`, `kms:Decrypt`, `kms:ListGrants`, `kms:DescribeKey` on **that key's ARN**, not `*`.
+- `encryption_config` with a customer KMS key in the env root, without `prevent_destroy`: the cluster depends on the key and has `deletion_protection`, so a destroy can't take the key first, and AWS keeps a deleted key for 30 days. Since Kubernetes 1.28 it encrypts all API data, so losing it loses the cluster. The cluster role's policy allows `kms:Encrypt`, `kms:Decrypt`, `kms:ListGrants`, `kms:DescribeKey` on **that key's ARN**, not `*`.
 - `upgrade_policy.support_type = "STANDARD"`: EKS upgrades at end of standard support instead of charging 6x for extended.
 - Add-ons with versions from `aws_eks_addon_version` (default for the cluster version). `vpc-cni` (`enableNetworkPolicy`, `ENABLE_PREFIX_DELEGATION`), `kube-proxy` and `eks-pod-identity-agent` **before** the node groups; `coredns` and `ebs-csi` after.
 
@@ -37,7 +37,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 
 - Launch template with `http_put_response_hop_limit = 1` so pods can't reach the node's instance credentials. Pods with `hostNetwork` still can, so app namespaces also need the `baseline` label (see `terraform-guidelines`).
 - Node role: `AmazonEKSWorkerNodePolicy`, `AmazonEC2ContainerRegistryPullOnly`, and nothing an app needs.
-  - **Open question, ask before any node change:** the reference also attaches `AmazonEKS_CNI_Policy` to this role. The alternative is to move it to the `aws-node` service account via Pod Identity. Any change that adds, edits or reuses the node role or a node group lists this under "Needs your decision".
+  - Not `AmazonEKS_CNI_Policy`: give it to the `aws-node` service account with a `pod_identity_association` on the `vpc-cni` add-on, which then `depends_on` `eks-pod-identity-agent`. Otherwise every `hostNetwork` pod can change network interfaces.
 - One managed node group per zone so the cluster autoscaler can add a node where a pod's EBS volume is.
 
 ## Pod identity
@@ -56,6 +56,8 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, RDS Pos
 - `manage_master_user_password = true`: generated and rotated in Secrets Manager, never in state.
 - `storage_encrypted = true`, `publicly_accessible = false`, database subnets only, a security group allowing the port from the cluster only.
 - `deletion_protection = true`, `skip_final_snapshot = false`, Multi-AZ with HA, 30-day backups in prod.
+- A `random_id` in `final_snapshot_identifier`: with a fixed name the second teardown fails, because the first one's snapshot has it. `name_prefix` on a security group with `create_before_destroy`, for the same reason.
+- Automated backups stay in the region and go with the instance. Copying them to a second region (`aws_db_instance_automated_backups_replication`) costs extra: suggest it for prod, don't add it unasked.
 
 ## Keyless CI
 
@@ -66,17 +68,10 @@ Example: `references/rendered/ci/main.tf` and `references/rendered/.github/workf
 - **`sub` comes from GitHub, not from the repo name.** The example takes it as `var.github_subject`, looked up with the `gh api` command in `STEPS.md` into `ci/terraform.tfvars` (not in the example, it differs per repo) and checked by the variable's validation. Repos created, renamed or transferred after 15 July 2026 have IDs in it (`repo:owner@123/name@456`), and a hardcoded `repo:owner/name` rejects them.
 - Allow `ecr:PutImage` (and the layer upload actions) on the one repository ARN. The example allows `apps/*`, because ECR has one repository per image; narrow it if the repo ships one app. Only `ecr:GetAuthorizationToken` needs `*`.
 
-## Open questions (more than one good answer)
-
-If your change creates, edits or reuses a resource named in one of these, list that question under "Needs your decision" in your report, with both options. Don't pick one silently.
-
-- **`AmazonEKS_CNI_Policy` on the node role** (`aws_iam_role.node`, any node group using it). The reference attaches it; the alternative is to give it to the `aws-node` service account via Pod Identity so nodes can't change network interfaces.
-- **Where the EKS KMS key lives** (`aws_kms_key`, `encryption_config`). The reference keeps it in the env root; the alternative puts keys, registry, CI role and backups in a `shared/` root that outlives the cluster.
-
 ## Review checklist
 
 - `0.0.0.0/0` in `public_access_cidrs`; nodes with public IPs
-- IMDS hop limit above 1; app permissions on the node role
+- IMDS hop limit above 1; app permissions or `AmazonEKS_CNI_Policy` on the node role
 - IAM policies with `Resource = "*"` beyond `ecr:GetAuthorizationToken`; KMS permissions not scoped to the key
 - `aws-auth` ConfigMap instead of access entries; static access keys anywhere
 - OIDC trust policy checking only `aud`, `sub` without `job_workflow_ref`, or a `sub` format the repo doesn't send

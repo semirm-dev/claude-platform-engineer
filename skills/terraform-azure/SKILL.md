@@ -21,6 +21,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 - One VNet per env with subnets for nodes, the gateway (Application Gateway for Containers only) and the database (delegated, Flexible Server only). Pods use the overlay range (`100.64.0.0/14`), so the VNet block only needs node IPs.
 - NAT gateway (StandardV2 spans zones, so one is enough with HA) with a `prevent_destroy` public IP partners can allowlist.
 - Node subnet: `default_outbound_access_enabled = false` (egress only through NAT) and a `Microsoft.Storage` service endpoint so backup traffic stays off NAT.
+- A network security group on the database subnet: the database port from the node subnet, everything within the subnet (the standby), and a deny for the rest of `VirtualNetwork`, which by default may reach everything, later peerings included. Leave outbound open: the server needs Storage. The server `depends_on` the association.
 - VNet flow logs to a storage account; Network Watcher is one per region and enabled outside Terraform.
 
 ## AKS cluster
@@ -32,7 +33,7 @@ Working code: `references/rendered/`, a two-env plan (dev, prod with HA, Flexibl
 - **Open question, ask before changing the cluster resource:** no `key_management_service` in the reference; the alternative is to encrypt Secrets with a Key Vault key from `shared/`.
 - `automatic_upgrade_channel = "patch"`, `node_os_upgrade_channel = "NodeImage"`, maintenance on Sundays; minor upgrades are the user's call.
 - `sku_tier = "Standard"` with HA or prod (uptime SLA), `Free` otherwise.
-- `api_server_access_profile.authorized_ip_ranges` when the API is public; never `0.0.0.0/0`.
+- `api_server_access_profile.authorized_ip_ranges` when the API is public; never `0.0.0.0/0`. The ranges come from `var.kubectl_cidrs`, without a default, and the module adds the NAT IP, which the nodes come in through.
 - `prevent_destroy` on the cluster; control plane `kube-audit-admin` (not `kube-audit`, which logs every read) to Log Analytics.
 
 ## Nodes
@@ -81,6 +82,7 @@ If your change creates, edits or reuses a resource named in one of these, list t
 - `Network Contributor`/`Contributor` on a VNet, group or subscription where a subnet or resource would do
 - kubelet identity with more than `AcrPull` on one registry; client secrets anywhere
 - `authorized_ip_ranges` containing `0.0.0.0/0`, or a public API with no ranges
+- a database subnet without a network security group
 - Flexible Server with public access, a password in variables or state, or no delete lock
 - federated credential on the default `sub` (any workflow on the branch) without the user having chosen that, or on a `sub` format the repo doesn't send
 - `tags` missing on resources (azurerm has no provider default)
